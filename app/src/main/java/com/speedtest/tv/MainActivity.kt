@@ -2,7 +2,10 @@ package com.speedtest.tv
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
@@ -59,7 +62,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.0.5"
+const val CURRENT_VERSION = "0.0.6"
 
 // --- 1. DATABASE ---
 @Entity(tableName = "speed_tests")
@@ -207,7 +210,10 @@ data class UpdateInfo(val isNewer: Boolean, val newVersion: String, val changelo
 suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
     try {
         val client = OkHttpClient()
-        val request = Request.Builder().url("https://api.github.com/repos/$GITHUB_REPO/releases/latest").build()
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/$GITHUB_REPO/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .build()
         val response = client.newCall(request).execute()
         if (!response.isSuccessful) return@withContext null
 
@@ -238,23 +244,104 @@ fun compareVersions(v1: String, v2: String): Int {
     return 0
 }
 
-suspend fun downloadAndInstallApk(context: Context, url: String) = withContext(Dispatchers.IO) {
+// КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: скачивание с прогрессом + правильный запуск установки
+suspend fun downloadAndInstallApk(
+    context: Context,
+    url: String,
+    onProgress: (Float) -> Unit,
+    onError: (String) -> Unit,
+    onNeedPermission: () -> Unit
+) = withContext(Dispatchers.IO) {
     try {
         val client = OkHttpClient()
         val request = Request.Builder().url(url).build()
         val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return@withContext
-
-        val file = File(context.cacheDir, "SpeedTest_Update.apk")
-        FileOutputStream(file).use { output -> response.body?.byteStream()?.copyTo(output) }
-
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        if (!response.isSuccessful) {
+            onError("Ошибка сети: HTTP ${response.code}")
+            return@withContext
         }
-        context.startActivity(intent)
-    } catch (e: Exception) { e.printStackTrace() }
+
+        val body = response.body
+        if (body == null) {
+            onError("Пустой ответ сервера")
+            return@withContext
+        }
+
+        val contentLength = body.contentLength()
+        val file = File(context.cacheDir, "SpeedTest_Update.apk")
+        if (file.exists()) file.delete()
+
+        var downloaded = 0L
+        body.byteStream().use { input ->
+            FileOutputStream(file).use { output ->
+                val buf = ByteArray(8192)
+                var n: Int
+                while (input.read(buf).also { n = it } != -1) {
+                    output.write(buf, 0, n)
+                    downloaded += n
+                    if (contentLength > 0) {
+                        onProgress((downloaded.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f))
+                    }
+                }
+            }
+        }
+        onProgress(1f)
+
+        // ПРОВЕРКА РАЗРЕШЕНИЯ НА УСТАНОВКУ (Android 8+)
+        withContext(Dispatchers.Main) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (!context.packageManager.canRequestPackageInstalls()) {
+                    onNeedPermission()
+                    return@withContext
+                }
+            }
+
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+
+            // Пробуем сначала ACTION_VIEW (работает на большинстве TV)
+            var launched = false
+            try {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                }
+                context.startActivity(intent)
+                launched = true
+            } catch (e: Exception) { }
+
+            // Fallback: ACTION_INSTALL_PACKAGE
+            if (!launched) {
+                try {
+                    val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                        setData(uri)
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    }
+                    context.startActivity(intent)
+                    launched = true
+                } catch (e: Exception) { }
+            }
+
+            // Fallback 2: без MIME
+            if (!launched) {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        data = uri
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    }
+                    context.startActivity(intent)
+                    launched = true
+                } catch (e: Exception) {
+                    onError("Не удалось запустить установщик. Откройте Telegram и скачайте APK вручную.")
+                }
+            }
+        }
+    } catch (e: Exception) {
+        withContext(Dispatchers.Main) {
+            onError("Ошибка: ${e.message ?: "неизвестная"}")
+        }
+    }
 }
 
 // --- 4. VIEWMODEL ---
@@ -264,7 +351,10 @@ data class UiState(
     val history: List<SpeedTestEntity> = emptyList(),
     val updateInfo: UpdateInfo? = null,
     val isCheckingUpdate: Boolean = false,
-    val showNoUpdateDialog: Boolean = false
+    val showNoUpdateDialog: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadError: String? = null
 )
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
@@ -303,16 +393,72 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     }
 
     fun clearHistory() { viewModelScope.launch { dao.clear() } }
-    fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null) }
+    fun dismissUpdate() {
+        _state.value = _state.value.copy(
+            updateInfo = null,
+            isDownloading = false,
+            downloadProgress = 0f,
+            downloadError = null
+        )
+    }
     fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
+
     fun installUpdate() {
         val url = _state.value.updateInfo?.downloadUrl ?: return
-        viewModelScope.launch { downloadAndInstallApk(appContext, url) }
+        _state.value = _state.value.copy(
+            isDownloading = true,
+            downloadProgress = 0f,
+            downloadError = null
+        )
+        viewModelScope.launch {
+            downloadAndInstallApk(
+                context = appContext,
+                url = url,
+                onProgress = { p -> _state.value = _state.value.copy(downloadProgress = p) },
+                onError = { err ->
+                    _state.value = _state.value.copy(
+                        isDownloading = false,
+                        downloadError = err
+                    )
+                },
+                onNeedPermission = {
+                    _state.value = _state.value.copy(
+                        isDownloading = false,
+                        downloadError = "Нужно разрешение на установку. Нажмите 'Открыть настройки'."
+                    )
+                }
+            )
+        }
+    }
+
+    fun openInstallSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appContext.packageName}")
+                ).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                appContext.startActivity(intent)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(
+                    downloadError = "Настройки недоступны. Включите вручную в Настройках приставки."
+                )
+            }
+        }
     }
 
     fun checkForUpdates() {
         if (_state.value.isCheckingUpdate) return
-        _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null, showNoUpdateDialog = false)
+        _state.value = _state.value.copy(
+            isCheckingUpdate = true,
+            updateInfo = null,
+            showNoUpdateDialog = false,
+            downloadError = null,
+            isDownloading = false,
+            downloadProgress = 0f
+        )
         viewModelScope.launch {
             val update = checkForUpdate()
             if (update != null) {
@@ -458,11 +604,19 @@ fun LiquidGlassCard(modifier: Modifier = Modifier, content: @Composable () -> Un
 }
 
 @Composable
-fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () -> Unit) {
+fun UpdateDialog(
+    updateInfo: UpdateInfo,
+    isDownloading: Boolean,
+    downloadProgress: Float,
+    downloadError: String?,
+    onInstall: () -> Unit,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Card(
             modifier = Modifier
-                .width(700.dp)
+                .width(750.dp)
                 .padding(16.dp)
                 .drawBehind {
                     drawRect(
@@ -488,7 +642,7 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
                     shape = RoundedCornerShape(24.dp)
                 ),
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.9f))
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.95f))
         ) {
             Column(modifier = Modifier.padding(40.dp)) {
                 Text("🚀 Доступно обновление!", color = Color(0xFF007AFF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
@@ -498,11 +652,72 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
                 Text("Список изменений:", color = Color.White.copy(alpha = 0.7f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
                 Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, lineHeight = 28.sp)
+
+                // ПРОГРЕСС СКАЧИВАНИЯ
+                if (isDownloading) {
+                    Spacer(Modifier.height(24.dp))
+                    Text(
+                        "⬇️ Скачивание... ${String.format("%.0f", downloadProgress * 100)}%",
+                        color = Color(0xFF007AFF),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { downloadProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                        color = Color(0xFF007AFF),
+                        trackColor = Color.White.copy(alpha = 0.1f)
+                    )
+                }
+
+                // ОШИБКА
+                if (downloadError != null) {
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        "⚠️ $downloadError",
+                        color = Color(0xFFFF9500),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 Spacer(Modifier.height(32.dp))
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = onDismiss, modifier = Modifier.size(width = 180.dp, height = 60.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("Позже", fontSize = 18.sp, color = Color.White) }
+                    Button(
+                        onClick = onDismiss,
+                        enabled = !isDownloading,
+                        modifier = Modifier.size(width = 180.dp, height = 60.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))
+                    ) { Text("Позже", fontSize = 18.sp, color = Color.White) }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = onInstall, modifier = Modifier.size(width = 200.dp, height = 60.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("Обновить", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+                    if (downloadError != null && downloadError.contains("разрешение", ignoreCase = true)) {
+                        Button(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.size(width = 240.dp, height = 60.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9500))
+                        ) { Text("Открыть настройки", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.Black) }
+                    } else {
+                        Button(
+                            onClick = onInstall,
+                            enabled = !isDownloading,
+                            modifier = Modifier.size(width = 200.dp, height = 60.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))
+                        ) {
+                            Text(
+                                if (isDownloading) "СКАЧИВАНИЕ..." else "Обновить",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -546,14 +761,28 @@ fun NoUpdateDialog(onDismiss: () -> Unit) {
                 Spacer(Modifier.height(32.dp))
                 Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp)
                 Spacer(Modifier.height(24.dp))
-                Button(onClick = onDismiss, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("OK", fontSize = 18.sp, color = Color.White) }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(width = 160.dp, height = 56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))
+                ) { Text("OK", fontSize = 18.sp, color = Color.White) }
             }
         }
     }
 }
 
 @Composable
-fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
+fun HomeScreen(
+    state: UiState,
+    onStartClick: () -> Unit,
+    onAnalyticsClick: () -> Unit,
+    onCheckUpdateClick: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onDismissUpdate: () -> Unit,
+    onDismissNoUpdate: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -677,7 +906,15 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
         }
 
         if (state.updateInfo != null) {
-            UpdateDialog(state.updateInfo, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
+            UpdateDialog(
+                updateInfo = state.updateInfo!!,
+                isDownloading = state.isDownloading,
+                downloadProgress = state.downloadProgress,
+                downloadError = state.downloadError,
+                onInstall = onInstallUpdate,
+                onDismiss = onDismissUpdate,
+                onOpenSettings = onOpenSettings
+            )
         }
         if (state.showNoUpdateDialog) {
             NoUpdateDialog(onDismiss = onDismissNoUpdate)
@@ -766,7 +1003,8 @@ class MainActivity : ComponentActivity() {
                             onCheckUpdateClick = { viewModel.checkForUpdates() },
                             onInstallUpdate = viewModel::installUpdate,
                             onDismissUpdate = viewModel::dismissUpdate,
-                            onDismissNoUpdate = viewModel::dismissNoUpdate
+                            onDismissNoUpdate = viewModel::dismissNoUpdate,
+                            onOpenSettings = viewModel::openInstallSettings
                         )
                     }
                     composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
