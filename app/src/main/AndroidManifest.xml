@@ -6,7 +6,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     
     <application 
-        android:label="Net Pulse" 
+        android:label="Speed Test" 
         android:theme="@style/Theme.SpeedTestTV" 
         android:banner="@drawable/ic_launcher">
         
