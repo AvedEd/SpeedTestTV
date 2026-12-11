@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -57,7 +59,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.0.3"
+const val CURRENT_VERSION = "0.0.4"
 
 // --- 1. DATABASE ---
 @Entity(tableName = "speed_tests")
@@ -163,7 +165,7 @@ class SpeedTestEngine {
         }
 
         val downSpeed = if ((System.currentTimeMillis() - startDown) > 0) (totalDown * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startDown) / 1000.0) else 0.0
-        emit(SpeedSnapshot(downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download_done"))
+        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter, currentSpeed = downSpeed, phase = "download_done"))
 
         emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter))
         var totalUp = 0L
@@ -195,7 +197,7 @@ class SpeedTestEngine {
         }
 
         val upSpeed = if ((System.currentTimeMillis() - startUp) > 0) (totalUp * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startUp) / 1000.0) else 0.0
-        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, phase = "done"))
+        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, currentSpeed = upSpeed, phase = "done"))
     }.flowOn(Dispatchers.IO)
 }
 
@@ -260,7 +262,8 @@ data class UiState(
     val snapshot: SpeedSnapshot = SpeedSnapshot(),
     val isRunning: Boolean = false,
     val history: List<SpeedTestEntity> = emptyList(),
-    val updateInfo: UpdateInfo? = null
+    val updateInfo: UpdateInfo? = null,
+    val isCheckingUpdate: Boolean = false
 )
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
@@ -273,8 +276,6 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     init {
         viewModelScope.launch {
             dao.getAll().collect { _state.value = _state.value.copy(history = it) }
-            val update = checkForUpdate()
-            _state.value = _state.value.copy(updateInfo = update)
         }
     }
 
@@ -306,6 +307,15 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
         val url = _state.value.updateInfo?.downloadUrl ?: return
         viewModelScope.launch { downloadAndInstallApk(appContext, url) }
     }
+
+    fun checkForUpdates() {
+        if (_state.value.isCheckingUpdate) return
+        _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null)
+        viewModelScope.launch {
+            val update = checkForUpdate()
+            _state.value = _state.value.copy(updateInfo = update, isCheckingUpdate = false)
+        }
+    }
 }
 
 // --- 5. UI COMPONENTS ---
@@ -320,23 +330,22 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
     )
 
     val color = when {
-        animatedFraction < 0.3f -> Color(0xFF00E5FF)
-        animatedFraction < 0.7f -> Color(0xFF7C4DFF)
-        else -> Color(0xFFFF4081)
+        animatedFraction < 0.3f -> Color(0xFF007AFF)
+        animatedFraction < 0.7f -> Color(0xFF5856D6)
+        else -> Color(0xFFFF2D55)
     }
 
     Box(modifier = modifier.size(380.dp), contentAlignment = Alignment.Center) {
-        // Glow эффект
         Canvas(modifier = Modifier.fillMaxSize()) {
             val radius = size.minDimension / 2
             val center = Offset(size.width / 2, size.height / 2)
             drawCircle(
-                color = color.copy(alpha = 0.15f * animatedFraction),
+                color = color.copy(alpha = 0.12f * animatedFraction),
                 radius = radius * 0.7f,
                 center = center
             )
             drawCircle(
-                color = color.copy(alpha = 0.08f * animatedFraction),
+                color = color.copy(alpha = 0.06f * animatedFraction),
                 radius = radius * 0.9f,
                 center = center
             )
@@ -348,7 +357,7 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
             val center = Offset(size.width / 2, size.height / 2)
 
             drawArc(
-                color = Color.White.copy(alpha = 0.06f),
+                color = Color.White.copy(alpha = 0.08f),
                 startAngle = 135f,
                 sweepAngle = 270f,
                 useCenter = false,
@@ -392,8 +401,8 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
                 color = color,
                 style = androidx.compose.ui.text.TextStyle(
                     shadow = androidx.compose.ui.graphics.Shadow(
-                        color = color.copy(alpha = 0.5f),
-                        blurRadius = 10f
+                        color = color.copy(alpha = 0.4f),
+                        blurRadius = 8f
                     )
                 )
             )
@@ -405,9 +414,18 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
 @Composable
 fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
-        modifier = modifier,
+        modifier = modifier
+            .background(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF2C2C2E).copy(alpha = 0.85f)
+            )
+            .border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(20.dp)
+            ),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.05f)),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         content()
@@ -420,10 +438,10 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
         Card(
             modifier = Modifier.width(700.dp).padding(16.dp),
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1F3A))
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF2C2C2E))
         ) {
             Column(modifier = Modifier.padding(40.dp)) {
-                Text("🚀 Доступно обновление!", color = Color(0xFF00E5FF), fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                Text("🚀 Доступно обновление!", color = Color(0xFF007AFF), fontSize = 36.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(16.dp))
                 Text("Новая версия: ${updateInfo.newVersion}", color = Color.White, fontSize = 24.sp)
                 Spacer(Modifier.height(24.dp))
@@ -432,9 +450,9 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
                 Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 22.sp, lineHeight = 32.sp)
                 Spacer(Modifier.height(40.dp))
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = onDismiss, modifier = Modifier.size(width = 200.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Gray)) { Text("Позже", fontSize = 22.sp) }
+                    Button(onClick = onDismiss, modifier = Modifier.size(width = 200.dp, height = 64.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("Позже", fontSize = 20.sp, color = Color.White) }
                     Spacer(Modifier.width(20.dp))
-                    Button(onClick = onInstall, modifier = Modifier.size(width = 220.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("Обновить", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onInstall, modifier = Modifier.size(width = 220.dp, height = 64.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("Обновить", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White) }
                 }
             }
         }
@@ -442,25 +460,44 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
 }
 
 @Composable
-fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit) {
+fun NoUpdateDialog() {
+    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(
+            modifier = Modifier.width(500.dp).padding(16.dp),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF2C2C2E))
+        ) {
+            Column(modifier = Modifier.padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("✅ Обновлений нет", color = Color(0xFF34C759), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text("У вас установлена последняя версия", color = Color.White.copy(alpha = 0.7f), fontSize = 20.sp)
+                Spacer(Modifier.height(32.dp))
+                Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF1A1F3A), Color(0xFF0D1117)),
-                    center = Offset(0.5f, 0.5f),
-                    radius = 800f
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF1C1C1E), Color(0xFF0A0A0C)),
+                    start = Offset(0f, 0f),
+                    end = Offset(1f, 1f)
                 )
             )
             .padding(48.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("SPEED TEST", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
-                Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 18.sp)
+                Text("SPEED TEST", fontSize = 42.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 16.sp)
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
 
             val statusText = when (state.snapshot.phase) {
                 "ping" -> "📡 Измеряем пинг... ${String.format("%.0f", state.snapshot.currentSpeed)} ms"
@@ -468,62 +505,81 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
                 "download" -> "⬇️ Загрузка... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps"
                 "download_done" -> "✅ Загрузка: ${String.format("%.1f", state.snapshot.downloadMbps)} Mbps"
                 "upload" -> "⬆️ Отдача... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps"
-                "done" -> "🎉 Готово!"
+                "done" -> "🎉 Тест завершен!"
                 else -> "Нажмите СТАРТ для начала теста"
             }
-            Text(statusText, color = Color.White.copy(alpha = 0.8f), fontSize = 26.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(40.dp))
-
-            NeonSpeedometer(speedMbps = state.snapshot.currentSpeed)
+            Text(statusText, color = Color.White.copy(alpha = 0.8f), fontSize = 24.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(32.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            NeonSpeedometer(speedMbps = state.snapshot.currentSpeed)
+            Spacer(Modifier.height(28.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Button(
                     onClick = onStartClick,
                     enabled = !state.isRunning,
-                    modifier = Modifier.size(width = 240.dp, height = 80.dp),
-                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.size(width = 180.dp, height = 64.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.isRunning) Color.Gray else Color(0xFF00E5FF),
-                        contentColor = Color.Black,
-                        disabledContainerColor = Color.Gray
+                        containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF),
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFF3A3A3C)
                     )
                 ) {
-                    Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     onClick = onAnalyticsClick,
-                    modifier = Modifier.size(width = 240.dp, height = 80.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C4DFF), contentColor = Color.White)
-                ) { Text("АНАЛИТИКА", fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+                    modifier = Modifier.size(width = 180.dp, height = 64.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)
+                ) { Text("АНАЛИТИКА", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                Button(
+                    onClick = onCheckUpdateClick,
+                    enabled = !state.isCheckingUpdate,
+                    modifier = Modifier.size(width = 200.dp, height = 64.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF3A3A3C),
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFF2C2C2E)
+                    )
+                ) { Text(if (state.isCheckingUpdate) "ПРОВЕРКА..." else "ОБНОВЛЕНИЕ", fontSize = 18.sp, fontWeight = FontWeight.Medium) }
             }
 
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(28.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
-                    Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text("UPLOAD", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(String.format("%.1f", state.snapshot.uploadMbps), color = Color(0xFF7C4DFF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                        Text("Mbps", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                GlassCard(modifier = Modifier.size(width = 160.dp, height = 110.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("UPLOAD", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(String.format("%.1f", state.snapshot.uploadMbps), color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("Mbps", color = Color.White.copy(alpha = 0.4f), fontSize = 12.sp)
                     }
                 }
-                GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
-                    Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text("PING", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(String.format("%.0f", state.snapshot.pingMs), color = Color(0xFF00E5FF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                        Text("ms", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp)
+                GlassCard(modifier = Modifier.size(width = 160.dp, height = 110.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("DOWNLOAD", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(String.format("%.1f", state.snapshot.downloadMbps), color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("Mbps", color = Color.White.copy(alpha = 0.4f), fontSize = 12.sp)
                     }
                 }
-                GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
-                    Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text("JITTER", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(String.format("%.1f", state.snapshot.jitterMs), color = Color(0xFFFF4081), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                        Text("ms", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp)
+                GlassCard(modifier = Modifier.size(width = 160.dp, height = 110.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("PING", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(String.format("%.0f", state.snapshot.pingMs), color = Color(0xFFFF9500), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("ms", color = Color.White.copy(alpha = 0.4f), fontSize = 12.sp)
+                    }
+                }
+                GlassCard(modifier = Modifier.size(width = 160.dp, height = 110.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("JITTER", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(String.format("%.1f", state.snapshot.jitterMs), color = Color(0xFFFF2D55), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                        Text("ms", color = Color.White.copy(alpha = 0.4f), fontSize = 12.sp)
                     }
                 }
             }
@@ -531,6 +587,7 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
 
         if (state.updateInfo != null) {
             UpdateDialog(state.updateInfo, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
+        } else if (state.isCheckingUpdate.not() && state.snapshot.phase == "idle" && state.updateInfo == null && false) {
         }
     }
 }
@@ -542,45 +599,45 @@ fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear:
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF1A1F3A), Color(0xFF0D1117)),
-                    center = Offset(0.5f, 0.5f),
-                    radius = 800f
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF1C1C1E), Color(0xFF0A0A0C)),
+                    start = Offset(0f, 0f),
+                    end = Offset(1f, 1f)
                 )
             )
             .padding(48.dp)
     ) {
         Column {
-            Text("ИСТОРИЯ ТЕСТОВ", fontSize = 42.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
-            Spacer(Modifier.height(32.dp))
+            Text("ИСТОРИЯ ТЕСТОВ", fontSize = 38.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Spacer(Modifier.height(28.dp))
             if (history.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
-                    Text("История пуста. Запустите первый тест!", color = Color.White.copy(alpha = 0.5f), fontSize = 24.sp)
+                    Text("История пуста. Запустите первый тест!", color = Color.White.copy(alpha = 0.5f), fontSize = 22.sp)
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(history) { test ->
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.padding(28.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(modifier = Modifier.padding(24.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column {
-                                    Text(dateFormat.format(test.timestamp), color = Color.White.copy(alpha = 0.6f), fontSize = 18.sp)
-                                    Spacer(Modifier.height(12.dp))
-                                    Text("↓ ${String.format("%.1f", test.downloadMbps)} Mbps", color = Color(0xFF00E5FF), fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                                    Text("↑ ${String.format("%.1f", test.uploadMbps)} Mbps", color = Color(0xFF7C4DFF), fontSize = 20.sp)
+                                    Text(dateFormat.format(test.timestamp), color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("↓ ${String.format("%.1f", test.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                                    Text("↑ ${String.format("%.1f", test.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 18.sp)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text("Ping: ${String.format("%.0f", test.pingMs)} ms", color = Color.White, fontSize = 20.sp)
-                                    Text("Jitter: ${String.format("%.1f", test.jitterMs)} ms", color = Color.White.copy(alpha = 0.6f), fontSize = 18.sp)
+                                    Text("Ping: ${String.format("%.0f", test.pingMs)} ms", color = Color(0xFFFF9500), fontSize = 18.sp)
+                                    Text("Jitter: ${String.format("%.1f", test.jitterMs)} ms", color = Color(0xFFFF2D55), fontSize = 16.sp)
                                 }
                             }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(32.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Button(onClick = onBack, modifier = Modifier.size(width = 200.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("НАЗАД", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
-                Button(onClick = onClear, modifier = Modifier.size(width = 200.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4081), contentColor = Color.White)) { Text("ОЧИСТИТЬ", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(28.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Button(onClick = onBack, modifier = Modifier.size(width = 180.dp, height = 64.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("НАЗАД", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+                Button(onClick = onClear, modifier = Modifier.size(width = 180.dp, height = 64.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF2D55))) { Text("ОЧИСТИТЬ", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White) }
             }
         }
     }
@@ -597,19 +654,40 @@ class MainActivity : ComponentActivity() {
             })
             val state by viewModel.state.collectAsState()
             val navController = rememberNavController()
+            var showNoUpdate by remember { mutableStateOf(false) }
 
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF00E5FF),
-                    background = Color(0xFF0D1117),
-                    surface = Color(0xFF1A1F3A),
+                    primary = Color(0xFF007AFF),
+                    background = Color(0xFF1C1C1E),
+                    surface = Color(0xFF2C2C2E),
                     onBackground = Color.White,
                     onSurface = Color.White
                 )
             ) {
                 NavHost(navController, startDestination = "home") {
                     composable("home") {
-                        HomeScreen(state, viewModel::startTest, { navController.navigate("analytics") }, viewModel::installUpdate, viewModel::dismissUpdate)
+                        LaunchedEffect(state.updateInfo) {
+                            if (state.updateInfo == null && !state.isCheckingUpdate && state.snapshot.phase == "idle") {
+                            }
+                        }
+                        HomeScreen(
+                            state = state,
+                            onStartClick = viewModel::startTest,
+                            onAnalyticsClick = { navController.navigate("analytics") },
+                            onCheckUpdateClick = {
+                                viewModel.checkForUpdates()
+                            },
+                            onInstallUpdate = viewModel::installUpdate,
+                            onDismissUpdate = viewModel::dismissUpdate
+                        )
+                        if (showNoUpdate) {
+                            NoUpdateDialog()
+                            LaunchedEffect(Unit) {
+                                kotlinx.coroutines.delay(2000)
+                                showNoUpdate = false
+                            }
+                        }
                     }
                     composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
                 }
