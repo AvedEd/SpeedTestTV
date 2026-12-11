@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="cache" path="." />
+    <!-- Разрешаем доступ к кэшу приложения для APK -->
+    <cache-path
+        name="cache"
+        path="." />
+    <!-- На всякий случай добавляем files (если APK будет сохраняться туда) -->
+    <files-path
+        name="files"
+        path="." />
 </paths>
