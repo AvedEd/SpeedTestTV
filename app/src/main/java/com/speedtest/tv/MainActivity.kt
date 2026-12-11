@@ -113,7 +113,7 @@ class SpeedTestEngine {
     fun runFullTest(durationMs: Long = 10_000) = flow {
         emit(SpeedSnapshot(phase = "ping"))
         val pings = mutableListOf<Double>()
-        repeat(5) { i ->
+        repeat(5) {
             val start = System.nanoTime()
             try {
                 client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { }
@@ -263,7 +263,8 @@ data class UiState(
     val isRunning: Boolean = false,
     val history: List<SpeedTestEntity> = emptyList(),
     val updateInfo: UpdateInfo? = null,
-    val isCheckingUpdate: Boolean = false
+    val isCheckingUpdate: Boolean = false,
+    val showNoUpdateDialog: Boolean = false
 )
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
@@ -281,7 +282,7 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
 
     fun startTest() {
         if (_state.value.isRunning) return
-        _state.value = _state.value.copy(isRunning = true, snapshot = SpeedSnapshot())
+        _state.value = _state.value.copy(isRunning = true, snapshot = SpeedSnapshot(), showNoUpdateDialog = false)
         viewModelScope.launch {
             engine.runFullTest().collect { snap ->
                 _state.value = _state.value.copy(snapshot = snap)
@@ -303,6 +304,7 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
 
     fun clearHistory() { viewModelScope.launch { dao.clear() } }
     fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null) }
+    fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
     fun installUpdate() {
         val url = _state.value.updateInfo?.downloadUrl ?: return
         viewModelScope.launch { downloadAndInstallApk(appContext, url) }
@@ -310,10 +312,14 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
 
     fun checkForUpdates() {
         if (_state.value.isCheckingUpdate) return
-        _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null)
+        _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null, showNoUpdateDialog = false)
         viewModelScope.launch {
             val update = checkForUpdate()
-            _state.value = _state.value.copy(updateInfo = update, isCheckingUpdate = false)
+            if (update != null) {
+                _state.value = _state.value.copy(updateInfo = update, isCheckingUpdate = false)
+            } else {
+                _state.value = _state.value.copy(showNoUpdateDialog = true, isCheckingUpdate = false)
+            }
         }
     }
 }
@@ -411,13 +417,11 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
     }
 }
 
-// Liquid Glass Card
 @Composable
 fun LiquidGlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
         modifier = modifier
             .drawBehind {
-                // Внутренний блик сверху
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
@@ -445,7 +449,7 @@ fun LiquidGlassCard(modifier: Modifier = Modifier, content: @Composable () -> Un
             ),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFFFFFF).copy(alpha = 0.08f)
+            containerColor = Color.White.copy(alpha = 0.08f)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -484,7 +488,7 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
                     shape = RoundedCornerShape(24.dp)
                 ),
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0x1C1C1E).copy(alpha = 0.85f))
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.9f))
         ) {
             Column(modifier = Modifier.padding(40.dp)) {
                 Text("🚀 Доступно обновление!", color = Color(0xFF007AFF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
@@ -496,7 +500,7 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
                 Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, lineHeight = 28.sp)
                 Spacer(Modifier.height(32.dp))
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = onDismiss, modifier = Modifier.size(width = 180.dp, height = 60.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0x3A3A3C).copy(alpha = 0.8f))) { Text("Позже", fontSize = 18.sp, color = Color.White) }
+                    Button(onClick = onDismiss, modifier = Modifier.size(width = 180.dp, height = 60.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("Позже", fontSize = 18.sp, color = Color.White) }
                     Spacer(Modifier.width(16.dp))
                     Button(onClick = onInstall, modifier = Modifier.size(width = 200.dp, height = 60.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("Обновить", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White) }
                 }
@@ -506,7 +510,50 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
 }
 
 @Composable
-fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit) {
+fun NoUpdateDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(
+            modifier = Modifier
+                .width(500.dp)
+                .padding(16.dp)
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.12f), Color.Transparent),
+                            startY = 0f,
+                            endY = size.height * 0.4f
+                        )
+                    )
+                }
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.3f),
+                            Color.White.copy(alpha = 0.05f),
+                            Color.White.copy(alpha = 0.2f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(24.dp)
+                ),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.9f))
+        ) {
+            Column(modifier = Modifier.padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("✅ Обновлений нет", color = Color(0xFF34C759), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text("У вас установлена последняя версия", color = Color.White.copy(alpha = 0.7f), fontSize = 20.sp)
+                Spacer(Modifier.height(32.dp))
+                Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp)
+                Spacer(Modifier.height(24.dp))
+                Button(onClick = onDismiss, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("OK", fontSize = 18.sp, color = Color.White) }
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -526,9 +573,8 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             }
             Spacer(Modifier.height(16.dp))
 
-            // РЕЗУЛЬТАТЫ СВЕРХУ ПОСЛЕ ТЕСТА
             if (state.snapshot.phase == "done" || state.snapshot.phase == "download_done" || state.snapshot.phase == "upload_done") {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     LiquidGlassCard(modifier = Modifier.size(width = 220.dp, height = 100.dp)) {
                         Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             Text("⬇️ ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -545,7 +591,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
                     }
                 }
             } else {
-                // СТАТУС ВО ВРЕМЯ ТЕСТА
                 val statusText = when (state.snapshot.phase) {
                     "ping" -> "📡 Измеряем пинг... ${String.format("%.0f", state.snapshot.currentSpeed)} ms"
                     "ping_done" -> "✅ Пинг: ${String.format("%.0f", state.snapshot.pingMs)} ms | Jitter: ${String.format("%.1f", state.snapshot.jitterMs)} ms"
@@ -560,7 +605,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             NeonSpeedometer(speedMbps = state.snapshot.currentSpeed)
             Spacer(Modifier.height(24.dp))
 
-            // КНОПКИ
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = onStartClick,
@@ -568,9 +612,9 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
                     modifier = Modifier.size(width = 160.dp, height = 56.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.isRunning) Color(0x3A3A3C).copy(alpha = 0.6f) else Color(0xFF007AFF),
+                        containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF),
                         contentColor = Color.White,
-                        disabledContainerColor = Color(0x3A3A3C).copy(alpha = 0.6f)
+                        disabledContainerColor = Color(0xFF3A3A3C)
                     )
                 ) {
                     Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -587,16 +631,15 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
                     modifier = Modifier.size(width = 180.dp, height = 56.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0x3A3A3C).copy(alpha = 0.7f),
+                        containerColor = Color(0xFF3A3A3C),
                         contentColor = Color.White,
-                        disabledContainerColor = Color(0x2C2C2E).copy(alpha = 0.5f)
+                        disabledContainerColor = Color(0xFF2C2C2E)
                     )
                 ) { Text(if (state.isCheckingUpdate) "ПРОВЕРКА..." else "ОБНОВЛЕНИЕ", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
             }
 
             Spacer(Modifier.height(24.dp))
 
-            // КАРТОЧКИ СТАТИСТИКИ
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LiquidGlassCard(modifier = Modifier.size(width = 150.dp, height = 100.dp)) {
                     Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -635,6 +678,9 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
 
         if (state.updateInfo != null) {
             UpdateDialog(state.updateInfo, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
+        }
+        if (state.showNoUpdateDialog) {
+            NoUpdateDialog(onDismiss = onDismissNoUpdate)
         }
     }
 }
@@ -719,7 +765,8 @@ class MainActivity : ComponentActivity() {
                             onAnalyticsClick = { navController.navigate("analytics") },
                             onCheckUpdateClick = { viewModel.checkForUpdates() },
                             onInstallUpdate = viewModel::installUpdate,
-                            onDismissUpdate = viewModel::dismissUpdate
+                            onDismissUpdate = viewModel::dismissUpdate,
+                            onDismissNoUpdate = viewModel::dismissNoUpdate
                         )
                     }
                     composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
