@@ -25,38 +25,48 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: 8.7
-          cache-read-only: false
 
-      - name: Build Debug APK (with retry)
+      - name: Decode Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > app/keystore.jks
+
+      - name: Build Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           for i in 1 2 3; do
             echo "Attempt $i of 3..."
-            if gradle assembleDebug --no-daemon; then
+            if gradle assembleRelease --no-daemon; then
               echo "Build successful!"
               exit 0
             fi
-            echo "Build failed, waiting 30 seconds before retry..."
+            echo "Build failed, waiting 30 seconds..."
             sleep 30
           done
-          echo "All 3 attempts failed"
+          echo "All attempts failed"
           exit 1
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v0.0.6
-          name: Speed Test v0.0.6 (OTA Install Fix)
+          tag_name: v0.1.0
+          name: Speed Test v0.1.0 (Multi-thread + Adaptive + RFC3550)
           body: |
-            🔧 **Починили установку обновлений по воздуху!**
+            🚀 **Первый серьёзный релиз с рефакторингом!**
             
-            **Что нового в версии 0.0.6:**
-            - ✅ Прогресс-бар скачивания APK прямо в диалоге
-            - ✅ Автоматический запрос разрешения на установку (Android 8+)
-            - ✅ Fallback интент для старых прошивок Android TV
-            - ✅ Понятные сообщения об ошибках вместо молчаливого игнора
-            - 💡 Теперь кнопка "Обновить" реально устанавливает новую версию
-            - 🛡️ Добавлено кэширование зависимостей и retry при ошибках сети
-          files: app/build/outputs/apk/debug/app-debug.apk
+            **Что нового в версии 0.1.0:**
+            - ⚡ Ускорен запуск приложения (ленивая инициализация БД)
+            - 🧵 Мультипоточный тест с визуализацией (1→2→4→8 потоков)
+            - 🎯 Адаптивный выбор потоков (автоподбор под скорость)
+            - 📐 Jitter по стандарту RFC 3550 (правильная формула)
+            - 🔐 Release-подпись APK (больше не debug!)
+            - 💎 Новый неоновый логотип
+            - 🎨 Улучшен дизайн карточек
+          files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
