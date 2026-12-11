@@ -12,6 +12,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -244,7 +245,6 @@ fun compareVersions(v1: String, v2: String): Int {
     return 0
 }
 
-// КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: скачивание с прогрессом + правильный запуск установки
 suspend fun downloadAndInstallApk(
     context: Context,
     url: String,
@@ -287,7 +287,6 @@ suspend fun downloadAndInstallApk(
         }
         onProgress(1f)
 
-        // ПРОВЕРКА РАЗРЕШЕНИЯ НА УСТАНОВКУ (Android 8+)
         withContext(Dispatchers.Main) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
@@ -298,7 +297,6 @@ suspend fun downloadAndInstallApk(
 
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
-            // Пробуем сначала ACTION_VIEW (работает на большинстве TV)
             var launched = false
             try {
                 val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -311,7 +309,6 @@ suspend fun downloadAndInstallApk(
                 launched = true
             } catch (e: Exception) { }
 
-            // Fallback: ACTION_INSTALL_PACKAGE
             if (!launched) {
                 try {
                     val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
@@ -323,7 +320,6 @@ suspend fun downloadAndInstallApk(
                 } catch (e: Exception) { }
             }
 
-            // Fallback 2: без MIME
             if (!launched) {
                 try {
                     val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -653,7 +649,6 @@ fun UpdateDialog(
                 Spacer(Modifier.height(12.dp))
                 Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, lineHeight = 28.sp)
 
-                // ПРОГРЕСС СКАЧИВАНИЯ
                 if (isDownloading) {
                     Spacer(Modifier.height(24.dp))
                     Text(
@@ -674,7 +669,6 @@ fun UpdateDialog(
                     )
                 }
 
-                // ОШИБКА
                 if (downloadError != null) {
                     Spacer(Modifier.height(20.dp))
                     Text(
