@@ -42,6 +42,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -55,7 +57,7 @@ import java.util.*
 import java.util.concurrent.TimeUnit
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.0.1"
+const val CURRENT_VERSION = "0.0.2"
 
 // --- 1. DATABASE ---
 @Entity(tableName = "speed_tests")
@@ -86,13 +88,16 @@ class SpeedTestEngine {
     private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private val downloadUrls = listOf("https://speed.cloudflare.com/__down?bytes=25000000", "https://speed.cloudflare.com/__down?bytes=50000000")
 
-    fun runFullTest(durationMs: Long = 10_000): kotlinx.coroutines.flow.Flow<SpeedSnapshot> = kotlinx.coroutines.flow.flow {
+    // ГЛАВНОЕ ИСПРАВЛЕНИЕ: flowOn(Dispatchers.IO) переносит всю работу в фон
+    fun runFullTest(durationMs: Long = 10_000) = flow {
         emit(SpeedSnapshot(phase = "ping"))
         val pings = mutableListOf<Double>()
         repeat(5) {
             val start = System.nanoTime()
-            try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { } 
-                pings.add((System.nanoTime() - start) / 1_000_000.0) } catch (_: Exception) {}
+            try { 
+                client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { } 
+                pings.add((System.nanoTime() - start) / 1_000_000.0) 
+            } catch (_: Exception) {}
             delay(100)
         }
         val avgPing = pings.average()
@@ -121,7 +126,7 @@ class SpeedTestEngine {
         }
         val upSpeed = if ((System.currentTimeMillis() - startUp) > 0) (totalUp * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startUp) / 1000.0) else 0.0
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, phase = "done"))
-    }
+    }.flowOn(Dispatchers.IO) // <--- ВОТ ОНО, ГЛАВНОЕ ИСПРАВЛЕНИЕ!
 }
 
 // --- 3. UPDATE CHECKER ---
@@ -205,7 +210,10 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
             engine.runFullTest().collect { snap ->
                 _state.value = _state.value.copy(snapshot = snap)
                 if (snap.phase == "done") {
-                    dao.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs))
+                    // ГЛАВНОЕ ИСПРАВЛЕНИЕ: Запись в БД строго в фоне
+                    withContext(Dispatchers.IO) {
+                        dao.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs))
+                    }
                     _state.value = _state.value.copy(isRunning = false)
                 }
             }
