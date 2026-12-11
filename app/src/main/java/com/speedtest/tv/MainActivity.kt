@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,15 +30,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.room.*
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import com.patrykandpatrick.vico.compose.m3.cartesian.CartesianChartHost
-import com.patrykandpatrick.vico.compose.m3.cartesian.m3CartesianLayer
-import com.patrykandpatrick.vico.compose.m3.cartesian.rememberCartesianChartModel
-import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
-import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
+import androidx.compose.material3.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -45,11 +39,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.text.SimpleDateFormat
+import java.util.*
 import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 import kotlin.math.sin
@@ -88,7 +83,7 @@ class SpeedTestEngine {
         val pings = mutableListOf<Double>()
         repeat(5) {
             val start = System.nanoTime()
-            try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use {} 
+            try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { } 
                 pings.add((System.nanoTime() - start) / 1_000_000.0) } catch (_: Exception) {}
             delay(100)
         }
@@ -112,7 +107,7 @@ class SpeedTestEngine {
         var totalUp = 0L; val startUp = System.currentTimeMillis(); val payload = ByteArray(64 * 1024)
         coroutineScope {
             val jobs = (1..4).map { async { var local = 0L; while (System.currentTimeMillis() - startUp < durationMs) {
-                try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__up").post(payload.toRequestBody("application/octet-stream".toMediaType())).build()).execute().use {}; local += payload.size } catch (_: Exception) {}
+                try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__up").post(payload.toRequestBody("application/octet-stream".toMediaType())).build()).execute().use { }; local += payload.size } catch (_: Exception) {}
             }; local } }
             jobs.forEach { totalUp += it.await() }
         }
@@ -190,23 +185,41 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
 
 @Composable
 fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear: () -> Unit) {
-    val modelProducer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(history) {
-        val sorted = history.reversed()
-        modelProducer.runTransaction {
-            lineSeries {
-                series(x = sorted.mapIndexed { i, _ -> i.toFloat() }, y = sorted.map { it.downloadMbps })
-                series(x = sorted.mapIndexed { i, _ -> i.toFloat() }, y = sorted.map { it.uploadMbps })
-            }
-        }
-    }
+    val dateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+    
     Box(modifier = Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFF1A1A2E), Color(0xFF0A0E27)))).padding(48.dp)) {
         Column {
             Text("ИСТОРИЯ ТЕСТОВ", style = MaterialTheme.typography.displayMedium, color = Color(0xFF00E5FF))
             Spacer(Modifier.height(24.dp))
-            Box(modifier = Modifier.fillMaxWidth().height(320.dp).background(Color.White.copy(alpha = 0.05f))) {
-                CartesianChartHost(model = modelProducer, layer = m3CartesianLayer())
+            
+            if (history.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
+                    Text("История пуста. Запустите первый тест!", color = Color.White.copy(alpha = 0.5f), fontSize = 24.sp)
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    items(history) { test ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f))
+                        ) {
+                            Row(modifier = Modifier.padding(24.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column {
+                                    Text(dateFormat.format(test.timestamp), color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("↓ ${String.format("%.1f", test.downloadMbps)} Mbps", color = Color(0xFF00E5FF), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                    Text("↑ ${String.format("%.1f", test.uploadMbps)} Mbps", color = Color(0xFF7C4DFF), fontSize = 18.sp)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Ping: ${String.format("%.0f", test.pingMs)} ms", color = Color.White, fontSize = 18.sp)
+                                    Text("Jitter: ${String.format("%.1f", test.jitterMs)} ms", color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
+            
             Spacer(Modifier.height(32.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 Button(onClick = onBack, modifier = Modifier.size(width = 200.dp, height = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("НАЗАД", fontSize = 22.sp) }
@@ -228,7 +241,7 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.state.collectAsState()
             val navController = rememberNavController()
             
-            MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = Color(0xFF00E5FF), background = Color(0xFF0A0E27), surface = Color(0xFF141933), onBackground = Color.White, onSurface = Color.White)) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF00E5FF), background = Color(0xFF0A0E27), surface = Color(0xFF141933), onBackground = Color.White, onSurface = Color.White)) {
                 NavHost(navController, startDestination = "home") {
                     composable("home") { HomeScreen(state, viewModel::startTest, { navController.navigate("analytics") }) }
                     composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
