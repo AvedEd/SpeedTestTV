@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -89,13 +88,13 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
-// --- 2. NETWORK ENGINE (С ЖИВЫМ ОТОБРАЖЕНИЕМ) ---
+// --- 2. NETWORK ENGINE ---
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0,
     val uploadMbps: Double = 0.0,
     val pingMs: Double = 0.0,
     val jitterMs: Double = 0.0,
-    val currentSpeed: Double = 0.0, // Для живого спидометра
+    val currentSpeed: Double = 0.0,
     val phase: String = "idle"
 )
 
@@ -110,7 +109,6 @@ class SpeedTestEngine {
     )
 
     fun runFullTest(durationMs: Long = 10_000) = flow {
-        // ФАЗА 1: PING С ОТОБРАЖЕНИЕМ В РЕАЛЬНОМ ВРЕМЕНИ
         emit(SpeedSnapshot(phase = "ping"))
         val pings = mutableListOf<Double>()
         repeat(5) { i ->
@@ -121,7 +119,6 @@ class SpeedTestEngine {
                 pings.add(ping)
                 val avgPing = pings.average()
                 val jitter = if (pings.size > 1) pings.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average() else 0.0
-                // Эмитим каждый замер пинга
                 emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, currentSpeed = ping, phase = "ping"))
             } catch (_: Exception) { }
             delay(200)
@@ -130,12 +127,10 @@ class SpeedTestEngine {
         val jitter = if (pings.size > 1) pings.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average() else 0.0
         emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, phase = "ping_done"))
 
-        // ФАЗА 2: DOWNLOAD С ЖИВЫМ СПИДОМЕТРОМ
         emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter))
         var totalDown = 0L
         val startDown = System.currentTimeMillis()
-        var lastEmitTime = startDown
-        
+
         coroutineScope {
             val jobs = (1..4).map { async {
                 var local = 0L
@@ -154,8 +149,7 @@ class SpeedTestEngine {
                 }
                 local
             } }
-            
-            // Живое обновление спидометра каждые 200мс
+
             while (System.currentTimeMillis() - startDown < durationMs) {
                 delay(200)
                 val now = System.currentTimeMillis()
@@ -164,19 +158,18 @@ class SpeedTestEngine {
                 val currentSpeed = if (elapsed > 0) (currentTotal * 8.0 / 1_000_000) / elapsed else 0.0
                 emit(SpeedSnapshot(currentSpeed = currentSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download"))
             }
-            
+
             jobs.forEach { totalDown += it.await() }
         }
-        
+
         val downSpeed = if ((System.currentTimeMillis() - startDown) > 0) (totalDown * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startDown) / 1000.0) else 0.0
         emit(SpeedSnapshot(downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download_done"))
 
-        // ФАЗА 3: UPLOAD С ЖИВЫМ СПИДОМЕТРОМ
         emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter))
         var totalUp = 0L
         val startUp = System.currentTimeMillis()
         val payload = ByteArray(64 * 1024)
-        
+
         coroutineScope {
             val jobs = (1..4).map { async {
                 var local = 0L
@@ -188,8 +181,7 @@ class SpeedTestEngine {
                 }
                 local
             } }
-            
-            // Живое обновление спидометра
+
             while (System.currentTimeMillis() - startUp < durationMs) {
                 delay(200)
                 val now = System.currentTimeMillis()
@@ -198,10 +190,10 @@ class SpeedTestEngine {
                 val currentSpeed = if (elapsed > 0) (currentTotal * 8.0 / 1_000_000) / elapsed else 0.0
                 emit(SpeedSnapshot(currentSpeed = currentSpeed, downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "upload"))
             }
-            
+
             jobs.forEach { totalUp += it.await() }
         }
-        
+
         val upSpeed = if ((System.currentTimeMillis() - startUp) > 0) (totalUp * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startUp) / 1000.0) else 0.0
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, phase = "done"))
     }.flowOn(Dispatchers.IO)
@@ -216,19 +208,19 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url("https://api.github.com/repos/$GITHUB_REPO/releases/latest").build()
         val response = client.newCall(request).execute()
         if (!response.isSuccessful) return@withContext null
-        
+
         val json = response.body?.string() ?: return@withContext null
-        
+
         val tagRegex = """"tag_name"\s*:\s*"([^"]+)"""".toRegex()
         val bodyRegex = """"body"\s*:\s*"((?:[^"\\]|\\.)*)"""".toRegex()
         val assetRegex = """"browser_download_url"\s*:\s*"([^"]+\.apk)"""".toRegex()
-        
+
         val newVersion = tagRegex.find(json)?.groupValues?.get(1)?.replace("v", "") ?: return@withContext null
         val changelogRaw = bodyRegex.find(json)?.groupValues?.get(1)?.replace("\\n", "\n")?.replace("\\\"", "\"") ?: "Нет описания"
         val downloadUrl = assetRegex.find(json)?.groupValues?.get(1) ?: return@withContext null
-        
+
         val isNewer = compareVersions(newVersion, CURRENT_VERSION) > 0
-        
+
         if (isNewer) UpdateInfo(true, newVersion, changelogRaw, downloadUrl) else null
     } catch (e: Exception) { null }
 }
@@ -250,10 +242,10 @@ suspend fun downloadAndInstallApk(context: Context, url: String) = withContext(D
         val request = Request.Builder().url(url).build()
         val response = client.newCall(request).execute()
         if (!response.isSuccessful) return@withContext
-        
+
         val file = File(context.cacheDir, "SpeedTest_Update.apk")
         FileOutputStream(file).use { output -> response.body?.byteStream()?.copyTo(output) }
-        
+
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -316,9 +308,8 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     }
 }
 
-// --- 5. UI COMPONENTS (НОВЫЙ ДИЗАЙН) ---
+// --- 5. UI COMPONENTS ---
 
-// Живой спидометр с glow-эффектом
 @Composable
 fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modifier = Modifier) {
     val targetFraction = (speedMbps / maxSpeed).coerceIn(0.0, 1.0).toFloat()
@@ -335,13 +326,18 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
     }
 
     Box(modifier = modifier.size(380.dp), contentAlignment = Alignment.Center) {
-        // Glow эффект за спидометром
-        Canvas(modifier = Modifier.fillMaxSize().blur(20.dp)) {
+        // Glow эффект
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val radius = size.minDimension / 2
             val center = Offset(size.width / 2, size.height / 2)
             drawCircle(
-                color = color.copy(alpha = 0.3f * animatedFraction),
-                radius = radius * 0.8f,
+                color = color.copy(alpha = 0.15f * animatedFraction),
+                radius = radius * 0.7f,
+                center = center
+            )
+            drawCircle(
+                color = color.copy(alpha = 0.08f * animatedFraction),
+                radius = radius * 0.9f,
                 center = center
             )
         }
@@ -351,7 +347,6 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
             val radius = (size.minDimension - strokeWidth) / 2
             val center = Offset(size.width / 2, size.height / 2)
 
-            // Фоновая дуга
             drawArc(
                 color = Color.White.copy(alpha = 0.06f),
                 startAngle = 135f,
@@ -362,7 +357,6 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
             )
 
-            // Активная дуга с градиентом
             drawArc(
                 brush = Brush.sweepGradient(
                     colors = listOf(color, color.copy(alpha = 0.3f)),
@@ -376,7 +370,6 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
             )
 
-            // Метки
             for (i in 0..10) {
                 val angle = Math.toRadians((135 + i * 27).toDouble())
                 val inner = radius - 45f
@@ -409,7 +402,6 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
     }
 }
 
-// Стеклянная карточка
 @Composable
 fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
@@ -422,7 +414,6 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     }
 }
 
-// Диалог обновления
 @Composable
 fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -450,7 +441,6 @@ fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () ->
     }
 }
 
-// Главный экран
 @Composable
 fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit) {
     Box(
@@ -466,14 +456,12 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             .padding(48.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            // Заголовок
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("SPEED TEST", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
                 Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 18.sp)
             }
             Spacer(Modifier.height(24.dp))
 
-            // Статус
             val statusText = when (state.snapshot.phase) {
                 "ping" -> "📡 Измеряем пинг... ${String.format("%.0f", state.snapshot.currentSpeed)} ms"
                 "ping_done" -> "✅ Пинг: ${String.format("%.0f", state.snapshot.pingMs)} ms"
@@ -486,11 +474,9 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             Text(statusText, color = Color.White.copy(alpha = 0.8f), fontSize = 26.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(40.dp))
 
-            // Спидометр
             NeonSpeedometer(speedMbps = state.snapshot.currentSpeed)
             Spacer(Modifier.height(32.dp))
 
-            // Кнопки
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 Button(
                     onClick = onStartClick,
@@ -515,7 +501,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
 
             Spacer(Modifier.height(32.dp))
 
-            // Статистика в стеклянных карточках
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
                     Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -550,7 +535,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
     }
 }
 
-// Экран аналитики
 @Composable
 fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear: () -> Unit) {
     val dateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
