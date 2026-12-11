@@ -449,8 +449,8 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             .background(
                 Brush.radialGradient(
                     colors = listOf(Color(0xFF1A1F3A), Color(0xFF0D1117)),
-                    center = Alignment.Center,
-                    radius = 800.dp
+                    center = Offset(0.5f, 0.5f),
+                    radius = 800f
                 )
             )
             .padding(48.dp)
@@ -541,7 +541,13 @@ fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear:
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.radialGradient(listOf(Color(0xFF1A1F3A), Color(0xFF0D1117))))
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF1A1F3A), Color(0xFF0D1117)),
+                    center = Offset(0.5f, 0.5f),
+                    radius = 800f
+                )
+            )
             .padding(48.dp)
     ) {
         Column {
