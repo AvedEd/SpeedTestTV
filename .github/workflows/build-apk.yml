@@ -5,6 +5,10 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+# ВАЖНО: Даем права Actions на создание релизов и запись файлов
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,7 +22,6 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      # ГЛАВНОЕ ИСПРАВЛЕНИЕ: Создаём Gradle Wrapper автоматически
       - name: Generate Gradle Wrapper
         run: |
           gradle wrapper --gradle-version 8.7
@@ -30,9 +33,18 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Net Pulse Build #${{ github.run_number }}
+          tag_name: v0.0.1
+          name: Net Pulse v0.0.1 (Initial Release)
+          body: |
+            🚀 **Первый релиз Net Pulse!**
+            
+            **Что нового в версии 0.0.1:**
+            - ⚡ Измерение скорости загрузки и отдачи (Download/Upload)
+            - 📡 Точный замер Ping и Jitter
+            - 📊 Экран аналитики с историей тестов
+            - 🔄 Встроенная система проверки и установки обновлений
+            - 🎨 Неоновый UI, оптимизированный для Android TV и пульта
           files: app/build/outputs/apk/debug/app-debug.apk
-          generate_release_notes: true
+          generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
