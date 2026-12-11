@@ -5,20 +5,19 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -55,13 +54,22 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.TimeUnit
+import kotlin.math.cos
+import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.0.2"
+const val CURRENT_VERSION = "0.0.3"
 
 // --- 1. DATABASE ---
 @Entity(tableName = "speed_tests")
-data class SpeedTestEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val timestamp: Long, val downloadMbps: Double, val uploadMbps: Double, val pingMs: Double, val jitterMs: Double)
+data class SpeedTestEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestamp: Long,
+    val downloadMbps: Double,
+    val uploadMbps: Double,
+    val pingMs: Double,
+    val jitterMs: Double
+)
 
 @Dao
 interface SpeedTestDao {
@@ -81,52 +89,122 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
-// --- 2. NETWORK ENGINE ---
-data class SpeedSnapshot(val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0, val pingMs: Double = 0.0, val jitterMs: Double = 0.0, val phase: String = "idle")
+// --- 2. NETWORK ENGINE (С ЖИВЫМ ОТОБРАЖЕНИЕМ) ---
+data class SpeedSnapshot(
+    val downloadMbps: Double = 0.0,
+    val uploadMbps: Double = 0.0,
+    val pingMs: Double = 0.0,
+    val jitterMs: Double = 0.0,
+    val currentSpeed: Double = 0.0, // Для живого спидометра
+    val phase: String = "idle"
+)
 
 class SpeedTestEngine {
-    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
-    private val downloadUrls = listOf("https://speed.cloudflare.com/__down?bytes=25000000", "https://speed.cloudflare.com/__down?bytes=50000000")
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+    private val downloadUrls = listOf(
+        "https://speed.cloudflare.com/__down?bytes=25000000",
+        "https://speed.cloudflare.com/__down?bytes=50000000"
+    )
 
-    // ГЛАВНОЕ ИСПРАВЛЕНИЕ: flowOn(Dispatchers.IO) переносит всю работу в фон
     fun runFullTest(durationMs: Long = 10_000) = flow {
+        // ФАЗА 1: PING С ОТОБРАЖЕНИЕМ В РЕАЛЬНОМ ВРЕМЕНИ
         emit(SpeedSnapshot(phase = "ping"))
         val pings = mutableListOf<Double>()
-        repeat(5) {
+        repeat(5) { i ->
             val start = System.nanoTime()
-            try { 
-                client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { } 
-                pings.add((System.nanoTime() - start) / 1_000_000.0) 
-            } catch (_: Exception) {}
-            delay(100)
+            try {
+                client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { }
+                val ping = (System.nanoTime() - start) / 1_000_000.0
+                pings.add(ping)
+                val avgPing = pings.average()
+                val jitter = if (pings.size > 1) pings.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average() else 0.0
+                // Эмитим каждый замер пинга
+                emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, currentSpeed = ping, phase = "ping"))
+            } catch (_: Exception) { }
+            delay(200)
         }
         val avgPing = pings.average()
         val jitter = if (pings.size > 1) pings.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average() else 0.0
-        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, phase = "ping"))
+        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, phase = "ping_done"))
 
-        emit(SpeedSnapshot(phase = "download"))
-        var totalDown = 0L; val startDown = System.currentTimeMillis()
+        // ФАЗА 2: DOWNLOAD С ЖИВЫМ СПИДОМЕТРОМ
+        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter))
+        var totalDown = 0L
+        val startDown = System.currentTimeMillis()
+        var lastEmitTime = startDown
+        
         coroutineScope {
-            val jobs = (1..4).map { async { var local = 0L; while (System.currentTimeMillis() - startDown < durationMs) {
-                try { client.newCall(Request.Builder().url(downloadUrls.random()).build()).execute().use { resp -> resp.body?.byteStream()?.use { input ->
-                    val buf = ByteArray(16384); var r: Int; while (input.read(buf).also { r = it } != -1) local += r } } } catch (_: Exception) {}
-            }; local } }
+            val jobs = (1..4).map { async {
+                var local = 0L
+                while (System.currentTimeMillis() - startDown < durationMs) {
+                    try {
+                        client.newCall(Request.Builder().url(downloadUrls.random()).build()).execute().use { resp ->
+                            resp.body?.byteStream()?.use { input ->
+                                val buf = ByteArray(32768)
+                                var r: Int
+                                while (input.read(buf).also { r = it } != -1) {
+                                    local += r
+                                }
+                            }
+                        }
+                    } catch (_: Exception) { }
+                }
+                local
+            } }
+            
+            // Живое обновление спидометра каждые 200мс
+            while (System.currentTimeMillis() - startDown < durationMs) {
+                delay(200)
+                val now = System.currentTimeMillis()
+                val elapsed = (now - startDown) / 1000.0
+                val currentTotal = jobs.sumOf { if (it.isCompleted) it.getCompleted() else 0L } + totalDown
+                val currentSpeed = if (elapsed > 0) (currentTotal * 8.0 / 1_000_000) / elapsed else 0.0
+                emit(SpeedSnapshot(currentSpeed = currentSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download"))
+            }
+            
             jobs.forEach { totalDown += it.await() }
         }
+        
         val downSpeed = if ((System.currentTimeMillis() - startDown) > 0) (totalDown * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startDown) / 1000.0) else 0.0
-        emit(SpeedSnapshot(downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download"))
+        emit(SpeedSnapshot(downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download_done"))
 
-        emit(SpeedSnapshot(phase = "upload"))
-        var totalUp = 0L; val startUp = System.currentTimeMillis(); val payload = ByteArray(64 * 1024)
+        // ФАЗА 3: UPLOAD С ЖИВЫМ СПИДОМЕТРОМ
+        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter))
+        var totalUp = 0L
+        val startUp = System.currentTimeMillis()
+        val payload = ByteArray(64 * 1024)
+        
         coroutineScope {
-            val jobs = (1..4).map { async { var local = 0L; while (System.currentTimeMillis() - startUp < durationMs) {
-                try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__up").post(payload.toRequestBody("application/octet-stream".toMediaType())).build()).execute().use { }; local += payload.size } catch (_: Exception) {}
-            }; local } }
+            val jobs = (1..4).map { async {
+                var local = 0L
+                while (System.currentTimeMillis() - startUp < durationMs) {
+                    try {
+                        client.newCall(Request.Builder().url("https://speed.cloudflare.com/__up").post(payload.toRequestBody("application/octet-stream".toMediaType())).build()).execute().use { }
+                        local += payload.size
+                    } catch (_: Exception) { }
+                }
+                local
+            } }
+            
+            // Живое обновление спидометра
+            while (System.currentTimeMillis() - startUp < durationMs) {
+                delay(200)
+                val now = System.currentTimeMillis()
+                val elapsed = (now - startUp) / 1000.0
+                val currentTotal = jobs.sumOf { if (it.isCompleted) it.getCompleted() else 0L } + totalUp
+                val currentSpeed = if (elapsed > 0) (currentTotal * 8.0 / 1_000_000) / elapsed else 0.0
+                emit(SpeedSnapshot(currentSpeed = currentSpeed, downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "upload"))
+            }
+            
             jobs.forEach { totalUp += it.await() }
         }
+        
         val upSpeed = if ((System.currentTimeMillis() - startUp) > 0) (totalUp * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startUp) / 1000.0) else 0.0
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, phase = "done"))
-    }.flowOn(Dispatchers.IO) // <--- ВОТ ОНО, ГЛАВНОЕ ИСПРАВЛЕНИЕ!
+    }.flowOn(Dispatchers.IO)
 }
 
 // --- 3. UPDATE CHECKER ---
@@ -173,7 +251,7 @@ suspend fun downloadAndInstallApk(context: Context, url: String) = withContext(D
         val response = client.newCall(request).execute()
         if (!response.isSuccessful) return@withContext
         
-        val file = File(context.cacheDir, "NetPulse_Update.apk")
+        val file = File(context.cacheDir, "SpeedTest_Update.apk")
         FileOutputStream(file).use { output -> response.body?.byteStream()?.copyTo(output) }
         
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -186,7 +264,12 @@ suspend fun downloadAndInstallApk(context: Context, url: String) = withContext(D
 }
 
 // --- 4. VIEWMODEL ---
-data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning: Boolean = false, val history: List<SpeedTestEntity> = emptyList(), val updateInfo: UpdateInfo? = null)
+data class UiState(
+    val snapshot: SpeedSnapshot = SpeedSnapshot(),
+    val isRunning: Boolean = false,
+    val history: List<SpeedTestEntity> = emptyList(),
+    val updateInfo: UpdateInfo? = null
+)
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine()
@@ -195,14 +278,14 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     val state: StateFlow<UiState> = _state.asStateFlow()
     private val appContext = context.applicationContext
 
-    init { 
-        viewModelScope.launch { 
+    init {
+        viewModelScope.launch {
             dao.getAll().collect { _state.value = _state.value.copy(history = it) }
             val update = checkForUpdate()
             _state.value = _state.value.copy(updateInfo = update)
-        } 
+        }
     }
-    
+
     fun startTest() {
         if (_state.value.isRunning) return
         _state.value = _state.value.copy(isRunning = true, snapshot = SpeedSnapshot())
@@ -210,15 +293,21 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
             engine.runFullTest().collect { snap ->
                 _state.value = _state.value.copy(snapshot = snap)
                 if (snap.phase == "done") {
-                    // ГЛАВНОЕ ИСПРАВЛЕНИЕ: Запись в БД строго в фоне
                     withContext(Dispatchers.IO) {
-                        dao.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs))
+                        dao.insert(SpeedTestEntity(
+                            timestamp = System.currentTimeMillis(),
+                            downloadMbps = snap.downloadMbps,
+                            uploadMbps = snap.uploadMbps,
+                            pingMs = snap.pingMs,
+                            jitterMs = snap.jitterMs
+                        ))
                     }
                     _state.value = _state.value.copy(isRunning = false)
                 }
             }
         }
     }
+
     fun clearHistory() { viewModelScope.launch { dao.clear() } }
     fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null) }
     fun installUpdate() {
@@ -227,86 +316,253 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     }
 }
 
-// --- 5. UI COMPONENTS ---
+// --- 5. UI COMPONENTS (НОВЫЙ ДИЗАЙН) ---
+
+// Живой спидометр с glow-эффектом
 @Composable
 fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modifier = Modifier) {
     val targetFraction = (speedMbps / maxSpeed).coerceIn(0.0, 1.0).toFloat()
-    val animatedFraction by animateFloatAsState(targetValue = targetFraction, animationSpec = tween(400), label = "speed")
-    val color = when { animatedFraction < 0.3f -> Color(0xFF00E5FF); animatedFraction < 0.7f -> Color(0xFF7C4DFF); else -> Color(0xFFFF4081) }
-    Box(modifier = modifier.size(360.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeWidth = 24f; val radius = (size.minDimension - strokeWidth) / 2; val center = Offset(size.width / 2, size.height / 2)
-            drawArc(color = Color.White.copy(alpha = 0.08f), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(center.x - radius, center.y - radius), size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2), style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
-            drawArc(brush = Brush.sweepGradient(listOf(color, color.copy(alpha = 0.4f))), startAngle = 135f, sweepAngle = 270f * animatedFraction, useCenter = false, topLeft = Offset(center.x - radius, center.y - radius), size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2), style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "speed"
+    )
+
+    val color = when {
+        animatedFraction < 0.3f -> Color(0xFF00E5FF)
+        animatedFraction < 0.7f -> Color(0xFF7C4DFF)
+        else -> Color(0xFFFF4081)
+    }
+
+    Box(modifier = modifier.size(380.dp), contentAlignment = Alignment.Center) {
+        // Glow эффект за спидометром
+        Canvas(modifier = Modifier.fillMaxSize().blur(20.dp)) {
+            val radius = size.minDimension / 2
+            val center = Offset(size.width / 2, size.height / 2)
+            drawCircle(
+                color = color.copy(alpha = 0.3f * animatedFraction),
+                radius = radius * 0.8f,
+                center = center
+            )
         }
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokeWidth = 28f
+            val radius = (size.minDimension - strokeWidth) / 2
+            val center = Offset(size.width / 2, size.height / 2)
+
+            // Фоновая дуга
+            drawArc(
+                color = Color.White.copy(alpha = 0.06f),
+                startAngle = 135f,
+                sweepAngle = 270f,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+            )
+
+            // Активная дуга с градиентом
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(color, color.copy(alpha = 0.3f)),
+                    center = center
+                ),
+                startAngle = 135f,
+                sweepAngle = 270f * animatedFraction,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+            )
+
+            // Метки
+            for (i in 0..10) {
+                val angle = Math.toRadians((135 + i * 27).toDouble())
+                val inner = radius - 45f
+                val outer = radius - 15f
+                drawLine(
+                    color = Color.White.copy(alpha = if (i <= animatedFraction * 10) 0.6f else 0.2f),
+                    start = Offset(center.x + cos(angle).toFloat() * inner, center.y + sin(angle).toFloat() * inner),
+                    end = Offset(center.x + cos(angle).toFloat() * outer, center.y + sin(angle).toFloat() * outer),
+                    strokeWidth = 4f,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = String.format("%.1f", speedMbps), fontSize = 72.sp, fontWeight = FontWeight.Bold, color = color)
-            Text("Mbps", color = Color.White.copy(alpha = 0.6f), fontSize = 20.sp)
+            Text(
+                text = String.format("%.1f", speedMbps),
+                fontSize = 80.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = color.copy(alpha = 0.5f),
+                        blurRadius = 10f
+                    )
+                )
+            )
+            Text("Mbps", color = Color.White.copy(alpha = 0.5f), fontSize = 22.sp, fontWeight = FontWeight.Light)
         }
     }
 }
 
+// Стеклянная карточка
+@Composable
+fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.05f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        content()
+    }
+}
+
+// Диалог обновления
 @Composable
 fun UpdateDialog(updateInfo: UpdateInfo, onInstall: () -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Card(modifier = Modifier.width(700.dp).padding(16.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF141933))) {
-            Column(modifier = Modifier.padding(32.dp)) {
-                Text("🚀 Доступно обновление!", color = Color(0xFF00E5FF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Text("Новая версия: ${updateInfo.newVersion}", color = Color.White, fontSize = 22.sp)
-                Spacer(Modifier.height(20.dp))
-                Text("Список изменений:", color = Color.White.copy(alpha = 0.7f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp, lineHeight = 28.sp)
-                Spacer(Modifier.height(32.dp))
+        Card(
+            modifier = Modifier.width(700.dp).padding(16.dp),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1F3A))
+        ) {
+            Column(modifier = Modifier.padding(40.dp)) {
+                Text("🚀 Доступно обновление!", color = Color(0xFF00E5FF), fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text("Новая версия: ${updateInfo.newVersion}", color = Color.White, fontSize = 24.sp)
+                Spacer(Modifier.height(24.dp))
+                Text("Список изменений:", color = Color.White.copy(alpha = 0.7f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 22.sp, lineHeight = 32.sp)
+                Spacer(Modifier.height(40.dp))
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = onDismiss, modifier = Modifier.size(width = 200.dp, height = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Gray)) { Text("Позже", fontSize = 22.sp) }
+                    Button(onClick = onDismiss, modifier = Modifier.size(width = 200.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Gray)) { Text("Позже", fontSize = 22.sp) }
                     Spacer(Modifier.width(20.dp))
-                    Button(onClick = onInstall, modifier = Modifier.size(width = 220.dp, height = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("Обновить", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onInstall, modifier = Modifier.size(width = 220.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("Обновить", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
     }
 }
 
+// Главный экран
 @Composable
 fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFF1A1A2E), Color(0xFF0A0E27)))).padding(48.dp)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF1A1F3A), Color(0xFF0D1117)),
+                    center = Alignment.Center,
+                    radius = 800.dp
+                )
+            )
+            .padding(48.dp)
+    ) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            // Заголовок
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("NET PULSE", style = MaterialTheme.typography.displayLarge, color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold)
+                Text("SPEED TEST", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
                 Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 18.sp)
             }
-            Spacer(Modifier.height(16.dp))
-            Text(when (state.snapshot.phase) { "ping" -> "Измеряем пинг..."; "download" -> "Тестируем загрузку..."; "upload" -> "Тестируем отдачу..."; "done" -> "Готово!"; else -> "Нажмите СТАРТ" }, color = Color.White.copy(alpha = 0.7f), fontSize = 24.sp)
-            Spacer(Modifier.height(32.dp))
-            NeonSpeedometer(speedMbps = state.snapshot.downloadMbps)
             Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 240.dp, height = 80.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black, disabledContainerColor = Color.Gray)) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 24.sp) }
-                Button(onClick = onAnalyticsClick, modifier = Modifier.size(width = 240.dp, height = 80.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C4DFF), contentColor = Color.White)) { Text("АНАЛИТИКА", fontSize = 24.sp) }
+
+            // Статус
+            val statusText = when (state.snapshot.phase) {
+                "ping" -> "📡 Измеряем пинг... ${String.format("%.0f", state.snapshot.currentSpeed)} ms"
+                "ping_done" -> "✅ Пинг: ${String.format("%.0f", state.snapshot.pingMs)} ms"
+                "download" -> "⬇️ Загрузка... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps"
+                "download_done" -> "✅ Загрузка: ${String.format("%.1f", state.snapshot.downloadMbps)} Mbps"
+                "upload" -> "⬆️ Отдача... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps"
+                "done" -> "🎉 Готово!"
+                else -> "Нажмите СТАРТ для начала теста"
             }
-            Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("UPLOAD", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp); Text(String.format("%.1f Mbps", state.snapshot.uploadMbps), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("PING", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp); Text(String.format("%.0f ms", state.snapshot.pingMs), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("JITTER", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp); Text(String.format("%.1f ms", state.snapshot.jitterMs), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
+            Text(statusText, color = Color.White.copy(alpha = 0.8f), fontSize = 26.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(40.dp))
+
+            // Спидометр
+            NeonSpeedometer(speedMbps = state.snapshot.currentSpeed)
+            Spacer(Modifier.height(32.dp))
+
+            // Кнопки
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                Button(
+                    onClick = onStartClick,
+                    enabled = !state.isRunning,
+                    modifier = Modifier.size(width = 240.dp, height = 80.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (state.isRunning) Color.Gray else Color(0xFF00E5FF),
+                        contentColor = Color.Black,
+                        disabledContainerColor = Color.Gray
+                    )
+                ) {
+                    Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onAnalyticsClick,
+                    modifier = Modifier.size(width = 240.dp, height = 80.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C4DFF), contentColor = Color.White)
+                ) { Text("АНАЛИТИКА", fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+            }
+
+            Spacer(Modifier.height(32.dp))
+
+            // Статистика в стеклянных карточках
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("UPLOAD", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(String.format("%.1f", state.snapshot.uploadMbps), color = Color(0xFF7C4DFF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        Text("Mbps", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp)
+                    }
+                }
+                GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("PING", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(String.format("%.0f", state.snapshot.pingMs), color = Color(0xFF00E5FF), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        Text("ms", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp)
+                    }
+                }
+                GlassCard(modifier = Modifier.size(width = 180.dp, height = 120.dp)) {
+                    Column(modifier = Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Text("JITTER", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(String.format("%.1f", state.snapshot.jitterMs), color = Color(0xFFFF4081), fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        Text("ms", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp)
+                    }
+                }
             }
         }
-        
+
         if (state.updateInfo != null) {
             UpdateDialog(state.updateInfo, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
         }
     }
 }
 
+// Экран аналитики
 @Composable
 fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear: () -> Unit) {
     val dateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
-    Box(modifier = Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFF1A1A2E), Color(0xFF0A0E27)))).padding(48.dp)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.radialGradient(listOf(Color(0xFF1A1F3A), Color(0xFF0D1117))))
+            .padding(48.dp)
+    ) {
         Column {
-            Text("ИСТОРИЯ ТЕСТОВ", style = MaterialTheme.typography.displayMedium, color = Color(0xFF00E5FF))
-            Spacer(Modifier.height(24.dp))
+            Text("ИСТОРИЯ ТЕСТОВ", fontSize = 42.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+            Spacer(Modifier.height(32.dp))
             if (history.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
                     Text("История пуста. Запустите первый тест!", color = Color.White.copy(alpha = 0.5f), fontSize = 24.sp)
@@ -314,17 +570,17 @@ fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear:
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     items(history) { test ->
-                        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f))) {
-                            Row(modifier = Modifier.padding(24.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.padding(28.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column {
-                                    Text(dateFormat.format(test.timestamp), color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text("↓ ${String.format("%.1f", test.downloadMbps)} Mbps", color = Color(0xFF00E5FF), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                                    Text("↑ ${String.format("%.1f", test.uploadMbps)} Mbps", color = Color(0xFF7C4DFF), fontSize = 18.sp)
+                                    Text(dateFormat.format(test.timestamp), color = Color.White.copy(alpha = 0.6f), fontSize = 18.sp)
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("↓ ${String.format("%.1f", test.downloadMbps)} Mbps", color = Color(0xFF00E5FF), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                                    Text("↑ ${String.format("%.1f", test.uploadMbps)} Mbps", color = Color(0xFF7C4DFF), fontSize = 20.sp)
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text("Ping: ${String.format("%.0f", test.pingMs)} ms", color = Color.White, fontSize = 18.sp)
-                                    Text("Jitter: ${String.format("%.1f", test.jitterMs)} ms", color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp)
+                                    Text("Ping: ${String.format("%.0f", test.pingMs)} ms", color = Color.White, fontSize = 20.sp)
+                                    Text("Jitter: ${String.format("%.1f", test.jitterMs)} ms", color = Color.White.copy(alpha = 0.6f), fontSize = 18.sp)
                                 }
                             }
                         }
@@ -333,8 +589,8 @@ fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear:
             }
             Spacer(Modifier.height(32.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Button(onClick = onBack, modifier = Modifier.size(width = 200.dp, height = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("НАЗАД", fontSize = 22.sp) }
-                Button(onClick = onClear, modifier = Modifier.size(width = 200.dp, height = 72.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4081), contentColor = Color.White)) { Text("ОЧИСТИТЬ", fontSize = 22.sp) }
+                Button(onClick = onBack, modifier = Modifier.size(width = 200.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black)) { Text("НАЗАД", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                Button(onClick = onClear, modifier = Modifier.size(width = 200.dp, height = 72.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4081), contentColor = Color.White)) { Text("ОЧИСТИТЬ", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
             }
         }
     }
@@ -351,11 +607,19 @@ class MainActivity : ComponentActivity() {
             })
             val state by viewModel.state.collectAsState()
             val navController = rememberNavController()
-            
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF00E5FF), background = Color(0xFF0A0E27), surface = Color(0xFF141933), onBackground = Color.White, onSurface = Color.White)) {
+
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFF00E5FF),
+                    background = Color(0xFF0D1117),
+                    surface = Color(0xFF1A1F3A),
+                    onBackground = Color.White,
+                    onSurface = Color.White
+                )
+            ) {
                 NavHost(navController, startDestination = "home") {
-                    composable("home") { 
-                        HomeScreen(state, viewModel::startTest, { navController.navigate("analytics") }, viewModel::installUpdate, viewModel::dismissUpdate) 
+                    composable("home") {
+                        HomeScreen(state, viewModel::startTest, { navController.navigate("analytics") }, viewModel::installUpdate, viewModel::dismissUpdate)
                     }
                     composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
                 }
