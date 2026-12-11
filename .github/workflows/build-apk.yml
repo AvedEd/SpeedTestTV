@@ -25,9 +25,21 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: 8.7
+          cache-read-only: false
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build Debug APK (with retry)
+        run: |
+          for i in 1 2 3; do
+            echo "Attempt $i of 3..."
+            if gradle assembleDebug --no-daemon; then
+              echo "Build successful!"
+              exit 0
+            fi
+            echo "Build failed, waiting 30 seconds before retry..."
+            sleep 30
+          done
+          echo "All 3 attempts failed"
+          exit 1
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
@@ -43,6 +55,7 @@ jobs:
             - ✅ Fallback интент для старых прошивок Android TV
             - ✅ Понятные сообщения об ошибках вместо молчаливого игнора
             - 💡 Теперь кнопка "Обновить" реально устанавливает новую версию
+            - 🛡️ Добавлено кэширование зависимостей и retry при ошибках сети
           files: app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: false
         env:
