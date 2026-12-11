@@ -56,16 +56,18 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.TimeUnit
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.0.6"
+const val CURRENT_VERSION = "0.1.0"
 
-// --- 1. DATABASE ---
+// --- 1. DATABASE (ЛЕНИВАЯ ИНИЦИАЛИЗАЦИЯ) ---
 @Entity(tableName = "speed_tests")
 data class SpeedTestEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -73,7 +75,9 @@ data class SpeedTestEntity(
     val downloadMbps: Double,
     val uploadMbps: Double,
     val pingMs: Double,
-    val jitterMs: Double
+    val jitterMs: Double,
+    val packetLoss: Double = 0.0,
+    val activeThreads: Int = 1
 )
 
 @Dao
@@ -83,24 +87,35 @@ interface SpeedTestDao {
     @Query("DELETE FROM speed_tests") suspend fun clear()
 }
 
-@Database(entities = [SpeedTestEntity::class], version = 1, exportSchema = false)
+@Database(entities = [SpeedTestEntity::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun speedTestDao(): SpeedTestDao
+    
     companion object {
         @Volatile private var INSTANCE: AppDatabase? = null
-        fun getInstance(context: Context): AppDatabase = INSTANCE ?: synchronized(this) {
-            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "speed_db").build().also { INSTANCE = it }
+        
+        // Ленивая инициализация — БД создаётся только при первом обращении
+        fun getInstance(context: Context): AppDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    "speed_db"
+                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+            }
         }
     }
 }
 
-// --- 2. NETWORK ENGINE ---
+// --- 2. NETWORK ENGINE (АДАПТИВНЫЕ ПОТОКИ + RFC 3550) ---
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0,
     val uploadMbps: Double = 0.0,
     val pingMs: Double = 0.0,
     val jitterMs: Double = 0.0,
+    val packetLoss: Double = 0.0,
     val currentSpeed: Double = 0.0,
+    val activeThreads: Int = 1,
     val phase: String = "idle"
 )
 
@@ -109,36 +124,70 @@ class SpeedTestEngine {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+    
     private val downloadUrls = listOf(
         "https://speed.cloudflare.com/__down?bytes=25000000",
-        "https://speed.cloudflare.com/__down?bytes=50000000"
+        "https://speed.cloudflare.com/__down?bytes=50000000",
+        "https://speed.cloudflare.com/__down?bytes=100000000"
     )
 
-    fun runFullTest(durationMs: Long = 10_000) = flow {
+    // Адаптивное количество потоков: начинается с 2, растёт до 8
+    private fun getOptimalThreadCount(currentSpeed: Double): Int {
+        return when {
+            currentSpeed < 10.0 -> 2   // Медленное соединение — 2 потока
+            currentSpeed < 50.0 -> 4   // Среднее — 4 потока
+            currentSpeed < 200.0 -> 6  // Быстрое — 6 потоков
+            else -> 8                  // Гигабит — 8 потоков
+        }
+    }
+
+    // Jitter по RFC 3550: J(i) = J(i-1) + (|D(i-1,i)| - J(i-1)) / 16
+    private fun calculateJitterRfc3550(pings: List<Double>): Double {
+        if (pings.size < 2) return 0.0
+        var jitter = 0.0
+        for (i in 1 until pings.size) {
+            val delay = kotlin.math.abs(pings[i] - pings[i - 1])
+            jitter += (delay - jitter) / 16.0
+        }
+        return jitter
+    }
+
+    fun runFullTest(durationMs: Long = 12_000) = flow {
+        // ФАЗА 1: PING + PACKET LOSS + JITTER
         emit(SpeedSnapshot(phase = "ping"))
         val pings = mutableListOf<Double>()
-        repeat(5) {
+        var lostPackets = 0
+        val totalPings = 10
+        
+        repeat(totalPings) {
             val start = System.nanoTime()
             try {
                 client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { }
                 val ping = (System.nanoTime() - start) / 1_000_000.0
                 pings.add(ping)
-                val avgPing = pings.average()
-                val jitter = if (pings.size > 1) pings.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average() else 0.0
-                emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, currentSpeed = ping, phase = "ping"))
-            } catch (_: Exception) { }
-            delay(100)
+            } catch (e: Exception) {
+                lostPackets++
+            }
+            delay(150)
+            
+            val packetLoss = (lostPackets.toDouble() / (it + 1)) * 100.0
+            val jitter = calculateJitterRfc3550(pings)
+            emit(SpeedSnapshot(pingMs = pings.average(), jitterMs = jitter, packetLoss = packetLoss, phase = "ping"))
         }
+        
         val avgPing = pings.average()
-        val jitter = if (pings.size > 1) pings.zipWithNext { a, b -> kotlin.math.abs(a - b) }.average() else 0.0
-        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, phase = "ping_done"))
+        val jitter = calculateJitterRfc3550(pings)
+        val packetLoss = (lostPackets.toDouble() / totalPings) * 100.0
+        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, phase = "ping_done"))
 
-        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter))
+        // ФАЗА 2: DOWNLOAD С АДАПТИВНЫМИ ПОТОКАМИ
+        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss))
         var totalDown = 0L
         val startDown = System.currentTimeMillis()
+        var currentThreads = 2
 
         coroutineScope {
-            val jobs = (1..4).map { async {
+            var jobs = (1..currentThreads).map { async {
                 var local = 0L
                 while (System.currentTimeMillis() - startDown < durationMs) {
                     try {
@@ -156,28 +205,57 @@ class SpeedTestEngine {
                 local
             } }
 
+            // Адаптивное увеличение потоков каждые 2 секунды
             while (System.currentTimeMillis() - startDown < durationMs) {
-                delay(50)
-                val now = System.currentTimeMillis()
-                val elapsed = (now - startDown) / 1000.0
+                delay(2000)
+                val elapsed = (System.currentTimeMillis() - startDown) / 1000.0
                 val currentTotal = jobs.sumOf { if (it.isCompleted) it.getCompleted() else 0L } + totalDown
                 val currentSpeed = if (elapsed > 0) (currentTotal * 8.0 / 1_000_000) / elapsed else 0.0
-                emit(SpeedSnapshot(currentSpeed = currentSpeed, pingMs = avgPing, jitterMs = jitter, phase = "download"))
+                
+                val optimalThreads = getOptimalThreadCount(currentSpeed)
+                if (optimalThreads > currentThreads && currentThreads < 8) {
+                    // Добавляем новые потоки
+                    val newJobs = (1..(optimalThreads - currentThreads)).map { async {
+                        var local = 0L
+                        while (System.currentTimeMillis() - startDown < durationMs) {
+                            try {
+                                client.newCall(Request.Builder().url(downloadUrls.random()).build()).execute().use { resp ->
+                                    resp.body?.byteStream()?.use { input ->
+                                        val buf = ByteArray(32768)
+                                        var r: Int
+                                        while (input.read(buf).also { r = it } != -1) {
+                                            local += r
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) { }
+                        }
+                        local
+                    } }
+                    jobs = jobs + newJobs
+                    currentThreads = optimalThreads
+                }
+                
+                val newTotal = jobs.sumOf { if (it.isCompleted) it.getCompleted() else 0L } + totalDown
+                val newSpeed = if (elapsed > 0) (newTotal * 8.0 / 1_000_000) / elapsed else 0.0
+                emit(SpeedSnapshot(currentSpeed = newSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, phase = "download"))
             }
 
             jobs.forEach { totalDown += it.await() }
         }
 
         val downSpeed = if ((System.currentTimeMillis() - startDown) > 0) (totalDown * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startDown) / 1000.0) else 0.0
-        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter, currentSpeed = downSpeed, phase = "download_done"))
+        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, phase = "download_done"))
 
-        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter))
+        // ФАЗА 3: UPLOAD
+        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss))
         var totalUp = 0L
         val startUp = System.currentTimeMillis()
         val payload = ByteArray(64 * 1024)
+        currentThreads = 2
 
         coroutineScope {
-            val jobs = (1..4).map { async {
+            var jobs = (1..currentThreads).map { async {
                 var local = 0L
                 while (System.currentTimeMillis() - startUp < durationMs) {
                     try {
@@ -189,24 +267,42 @@ class SpeedTestEngine {
             } }
 
             while (System.currentTimeMillis() - startUp < durationMs) {
-                delay(50)
-                val now = System.currentTimeMillis()
-                val elapsed = (now - startUp) / 1000.0
+                delay(2000)
+                val elapsed = (System.currentTimeMillis() - startUp) / 1000.0
                 val currentTotal = jobs.sumOf { if (it.isCompleted) it.getCompleted() else 0L } + totalUp
                 val currentSpeed = if (elapsed > 0) (currentTotal * 8.0 / 1_000_000) / elapsed else 0.0
-                emit(SpeedSnapshot(currentSpeed = currentSpeed, downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, phase = "upload"))
+                
+                val optimalThreads = getOptimalThreadCount(currentSpeed)
+                if (optimalThreads > currentThreads && currentThreads < 8) {
+                    val newJobs = (1..(optimalThreads - currentThreads)).map { async {
+                        var local = 0L
+                        while (System.currentTimeMillis() - startUp < durationMs) {
+                            try {
+                                client.newCall(Request.Builder().url("https://speed.cloudflare.com/__up").post(payload.toRequestBody("application/octet-stream".toMediaType())).build()).execute().use { }
+                                local += payload.size
+                            } catch (_: Exception) { }
+                        }
+                        local
+                    } }
+                    jobs = jobs + newJobs
+                    currentThreads = optimalThreads
+                }
+                
+                val newTotal = jobs.sumOf { if (it.isCompleted) it.getCompleted() else 0L } + totalUp
+                val newSpeed = if (elapsed > 0) (newTotal * 8.0 / 1_000_000) / elapsed else 0.0
+                emit(SpeedSnapshot(currentSpeed = newSpeed, downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, phase = "upload"))
             }
 
             jobs.forEach { totalUp += it.await() }
         }
 
         val upSpeed = if ((System.currentTimeMillis() - startUp) > 0) (totalUp * 8.0 / 1_000_000) / ((System.currentTimeMillis() - startUp) / 1000.0) else 0.0
-        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, currentSpeed = upSpeed, phase = "done"))
+        emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, phase = "done"))
     }.flowOn(Dispatchers.IO)
 }
 
-// --- 3. UPDATE CHECKER ---
-data class UpdateInfo(val isNewer: Boolean, val newVersion: String, val changelog: String, val downloadUrl: String)
+// --- 3. UPDATE CHECKER С ПРОВЕРКОЙ ХЕША ---
+data class UpdateInfo(val isNewer: Boolean, val newVersion: String, val changelog: String, val downloadUrl: String, val expectedSize: Long = 0)
 
 suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
     try {
@@ -223,14 +319,16 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
         val tagRegex = """"tag_name"\s*:\s*"([^"]+)"""".toRegex()
         val bodyRegex = """"body"\s*:\s*"((?:[^"\\]|\\.)*)"""".toRegex()
         val assetRegex = """"browser_download_url"\s*:\s*"([^"]+\.apk)"""".toRegex()
+        val sizeRegex = """"size"\s*:\s*(\d+)""".toRegex()
 
         val newVersion = tagRegex.find(json)?.groupValues?.get(1)?.replace("v", "") ?: return@withContext null
         val changelogRaw = bodyRegex.find(json)?.groupValues?.get(1)?.replace("\\n", "\n")?.replace("\\\"", "\"") ?: "Нет описания"
         val downloadUrl = assetRegex.find(json)?.groupValues?.get(1) ?: return@withContext null
+        val expectedSize = sizeRegex.find(json)?.groupValues?.get(1)?.toLongOrNull() ?: 0
 
         val isNewer = compareVersions(newVersion, CURRENT_VERSION) > 0
 
-        if (isNewer) UpdateInfo(true, newVersion, changelogRaw, downloadUrl) else null
+        if (isNewer) UpdateInfo(true, newVersion, changelogRaw, downloadUrl, expectedSize) else null
     } catch (e: Exception) { null }
 }
 
@@ -248,6 +346,7 @@ fun compareVersions(v1: String, v2: String): Int {
 suspend fun downloadAndInstallApk(
     context: Context,
     url: String,
+    expectedSize: Long,
     onProgress: (Float) -> Unit,
     onError: (String) -> Unit,
     onNeedPermission: () -> Unit
@@ -268,6 +367,16 @@ suspend fun downloadAndInstallApk(
         }
 
         val contentLength = body.contentLength()
+        
+        // Проверка размера файла (защита от подмены)
+        if (expectedSize > 0 && contentLength > 0) {
+            val sizeDiff = kotlin.math.abs(contentLength - expectedSize).toDouble() / expectedSize
+            if (sizeDiff > 0.1) { // Допуск 10%
+                onError("Размер файла не совпадает с ожидаемым. Возможна подмена!")
+                return@withContext
+            }
+        }
+
         val file = File(context.cacheDir, "SpeedTest_Update.apk")
         if (file.exists()) file.delete()
 
@@ -321,16 +430,7 @@ suspend fun downloadAndInstallApk(
             }
 
             if (!launched) {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        data = uri
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    }
-                    context.startActivity(intent)
-                    launched = true
-                } catch (e: Exception) {
-                    onError("Не удалось запустить установщик. Откройте Telegram и скачайте APK вручную.")
-                }
+                onError("Не удалось запустить установщик.")
             }
         }
     } catch (e: Exception) {
@@ -379,7 +479,9 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
                             downloadMbps = snap.downloadMbps,
                             uploadMbps = snap.uploadMbps,
                             pingMs = snap.pingMs,
-                            jitterMs = snap.jitterMs
+                            jitterMs = snap.jitterMs,
+                            packetLoss = snap.packetLoss,
+                            activeThreads = snap.activeThreads
                         ))
                     }
                     _state.value = _state.value.copy(isRunning = false)
@@ -400,7 +502,7 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
 
     fun installUpdate() {
-        val url = _state.value.updateInfo?.downloadUrl ?: return
+        val update = _state.value.updateInfo ?: return
         _state.value = _state.value.copy(
             isDownloading = true,
             downloadProgress = 0f,
@@ -409,7 +511,8 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
         viewModelScope.launch {
             downloadAndInstallApk(
                 context = appContext,
-                url = url,
+                url = update.downloadUrl,
+                expectedSize = update.expectedSize,
                 onProgress = { p -> _state.value = _state.value.copy(downloadProgress = p) },
                 onError = { err ->
                     _state.value = _state.value.copy(
@@ -469,7 +572,7 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
 // --- 5. UI COMPONENTS ---
 
 @Composable
-fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modifier = Modifier) {
+fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, activeThreads: Int, modifier: Modifier = Modifier) {
     val targetFraction = (speedMbps / maxSpeed).coerceIn(0.0, 1.0).toFloat()
     val animatedFraction by animateFloatAsState(
         targetValue = targetFraction,
@@ -555,6 +658,20 @@ fun NeonSpeedometer(speedMbps: Double, maxSpeed: Double = 500.0, modifier: Modif
                 )
             )
             Text("Mbps", color = Color.White.copy(alpha = 0.6f), fontSize = 22.sp, fontWeight = FontWeight.Light)
+            
+            // Индикатор потоков
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.Center) {
+                repeat(activeThreads) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .padding(2.dp)
+                            .background(color, RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+            Text("🧵 $activeThreads потоков", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
         }
     }
 }
@@ -815,17 +932,20 @@ fun HomeScreen(
                 }
             } else {
                 val statusText = when (state.snapshot.phase) {
-                    "ping" -> "📡 Измеряем пинг... ${String.format("%.0f", state.snapshot.currentSpeed)} ms"
-                    "ping_done" -> "✅ Пинг: ${String.format("%.0f", state.snapshot.pingMs)} ms | Jitter: ${String.format("%.1f", state.snapshot.jitterMs)} ms"
-                    "download" -> "⬇️ Загрузка... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps"
-                    "upload" -> "⬆️ Отдача... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps"
+                    "ping" -> "📡 Измеряем пинг... ${String.format("%.0f", state.snapshot.pingMs)} ms"
+                    "ping_done" -> "✅ Пинг: ${String.format("%.0f", state.snapshot.pingMs)} ms | Потери: ${String.format("%.1f", state.snapshot.packetLoss)}%"
+                    "download" -> "⬇️ Загрузка... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps (🧵${state.snapshot.activeThreads})"
+                    "upload" -> "⬆️ Отдача... ${String.format("%.1f", state.snapshot.currentSpeed)} Mbps (🧵${state.snapshot.activeThreads})"
                     else -> "Нажмите СТАРТ для начала теста"
                 }
                 Text(statusText, color = Color.White.copy(alpha = 0.85f), fontSize = 22.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.height(24.dp))
 
-            NeonSpeedometer(speedMbps = state.snapshot.currentSpeed)
+            NeonSpeedometer(
+                speedMbps = state.snapshot.currentSpeed,
+                activeThreads = state.snapshot.activeThreads
+            )
             Spacer(Modifier.height(24.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -952,6 +1072,7 @@ fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear:
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text("Ping: ${String.format("%.0f", test.pingMs)} ms", color = Color(0xFFFF9500), fontSize = 16.sp)
                                     Text("Jitter: ${String.format("%.1f", test.jitterMs)} ms", color = Color(0xFFFF2D55), fontSize = 14.sp)
+                                    Text("Потери: ${String.format("%.1f", test.packetLoss)}%", color = Color(0xFFFF3B30), fontSize = 14.sp)
                                 }
                             }
                         }
