@@ -21,7 +21,6 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      # ИСПРАВЛЕНИЕ: Используем официальный action для установки правильной версии Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
@@ -33,17 +32,18 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v0.0.2
-          name: Net Pulse v0.0.2 (Critical Fix)
+          tag_name: v0.0.3
+          name: Speed Test v0.0.3 (Live UI + Modern Design)
           body: |
-            🐛 **Исправление критических ошибок!**
+            🎨 **Масштабное обновление интерфейса!**
             
-            **Что нового в версии 0.0.2:**
-            - ✅ Исправлен вылет приложения после завершения теста (перенос БД в фоновый поток)
-            - ✅ Исправлен медленный запуск приложения
-            - ✅ Улучшена стабильность сетевых запросов
-            - ✅ Оптимизирована работа с UI
-            - ✅ Исправлена совместимость с Gradle 8.7
+            **Что нового в версии 0.0.3:**
+            - 🎯 Пинг отображается в реальном времени во время измерения
+            - ⚡ Спидометр теперь живой — стрелка движется во время теста
+            - 🎨 Полностью переработанный дизайн: glassmorphism, glow-эффекты
+            - 📝 Название изменено на "SPEED TEST"
+            - 🚀 Оптимизирован запуск приложения
+            - 🐛 Исправлены мелкие баги стабильности
           files: app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: false
         env:
