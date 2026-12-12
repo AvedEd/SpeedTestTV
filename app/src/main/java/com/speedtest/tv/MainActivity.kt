@@ -64,55 +64,27 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.3.5"
+const val CURRENT_VERSION = "0.3.6"
 
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
     val pingMs: Double = 0.0, val jitterMs: Double = 0.0, val packetLoss: Double = 0.0,
     val currentSpeed: Double = 0.0, val activeThreads: Int = 1,
-    val serverColo: String = "AUTO", val phase: String = "idle",
-    val activeServer: String = "Cloudflare" // Для отображения, какой сервер используется
-)
-
-// Каскад серверов: Cloudflare -> Яндекс -> Резерв
-data class TestServer(
-    val name: String,
-    val downloadUrl: String,
-    val uploadUrl: String,
-    val pingUrl: String
+    val serverColo: String = "AUTO", val phase: String = "idle"
 )
 
 class SpeedTestEngine(private val appContext: Context) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
-
-    // Список серверов для теста (по порядку приоритета)
-    private val servers = listOf(
-        TestServer(
-            "Cloudflare",
-            "https://speed.cloudflare.com/__down?bytes=100000000",
-            "https://speed.cloudflare.com/__up",
-            "https://speed.cloudflare.com/__down?bytes=0"
-        ),
-        TestServer(
-            "Яндекс",
-            "https://speedtest.yandex.ru/download?size=100000000",
-            "https://speedtest.yandex.ru/upload",
-            "https://speedtest.yandex.ru/ping"
-        ),
-        // Резервный вариант (можно добавить позже, если понадобится)
-        TestServer(
-            "Cloudflare (alt)",
-            "https://speed.cloudflare.com/__down?bytes=50000000",
-            "https://speed.cloudflare.com/__up",
-            "https://speed.cloudflare.com/__down?bytes=0"
-        )
-    )
+    
+    // Используем только проверенный URL Cloudflare, который реже режется
+    private val downloadUrl = "https://speed.cloudflare.com/__down?bytes=100000000"
+    private val uploadUrl = "https://speed.cloudflare.com/__up"
 
     private fun getOptimalThreadCount(speed: Double): Int = when {
-        speed < 10.0 -> 4; speed < 50.0 -> 6; speed < 200.0 -> 8; else -> 8
+        speed < 10.0 -> 6; speed < 50.0 -> 8; else -> 8
     }
 
     private fun calculateJitter(pings: List<Double>): Double {
@@ -131,53 +103,42 @@ class SpeedTestEngine(private val appContext: Context) {
         } catch (e: Exception) { "UNKNOWN" }
     }
 
-    // Пробуем сервер, если он не отвечает — переходим к следующему
-    private suspend fun pickWorkingServer(): TestServer {
-        for (server in servers) {
-            try {
-                val call = client.newCall(Request.Builder().url(server.pingUrl).head().build())
-                call.execute().use { if (it.isSuccessful) return server }
-            } catch (_: Exception) { continue }
-        }
-        return servers.first() // Если ничего не работает, возвращаем Cloudflare (последняя надежда)
-    }
-
     fun runFullTest(durationMs: Long = 10_000, serverColo: String = "AUTO") = flow {
-        // Выбираем рабочий сервер
-        val activeServer = pickWorkingServer()
-        emit(SpeedSnapshot(phase = "ping", serverColo = serverColo, activeServer = activeServer.name))
+        emit(SpeedSnapshot(phase = "ping", serverColo = serverColo))
         
         val pings = mutableListOf<Double>(); var lostPackets = 0; val totalPings = 10
         repeat(totalPings) { idx ->
             currentCoroutineContext().ensureActive()
-            val call = client.newCall(Request.Builder().url(activeServer.pingUrl).head().build())
+            val call = client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build())
             val start = System.nanoTime()
             try { call.execute().use { }; pings.add((System.nanoTime() - start) / 1_000_000.0) }
             catch (e: CancellationException) { call.cancel(); throw e }
             catch (e: Exception) { lostPackets++ }
             delay(100)
             emit(SpeedSnapshot(pingMs = if (pings.isEmpty()) 0.0 else pings.average(), jitterMs = calculateJitter(pings),
-                packetLoss = (lostPackets.toDouble() / (idx + 1)) * 100.0, serverColo = serverColo, phase = "ping", activeServer = activeServer.name))
+                packetLoss = (lostPackets.toDouble() / (idx + 1)) * 100.0, serverColo = serverColo, phase = "ping"))
         }
         
         val avgPing = if (pings.isEmpty()) 0.0 else pings.average(); val jitter = calculateJitter(pings)
         val packetLoss = (lostPackets.toDouble() / totalPings) * 100.0
-        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, phase = "ping_done", activeServer = activeServer.name))
+        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, phase = "ping_done"))
 
-        // DOWNLOAD
-        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, activeServer = activeServer.name))
+        // DOWNLOAD - с защитой от блокировок
+        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalDown = AtomicLong(0L); val startDown = System.currentTimeMillis()
-        var currentThreads = 4; var threadsFrozen = false; val mutex = Mutex()
+        var currentThreads = 6 // Начинаем сразу с 6 потоков, чтобы пробить ограничение
+        var threadsFrozen = false; val mutex = Mutex()
+        
         coroutineScope {
             val jobs = mutableListOf<Deferred<Long>>()
             fun spawnWorker(): Deferred<Long> = async {
                 var local = 0L
                 while (isActive && System.currentTimeMillis() - startDown < durationMs) {
                     currentCoroutineContext().ensureActive()
-                    val call = client.newCall(Request.Builder().url(activeServer.downloadUrl).build())
+                    val call = client.newCall(Request.Builder().url(downloadUrl).build())
                     try {
                         call.execute().use { resp -> resp.body?.byteStream()?.use { input ->
-                            val buf = ByteArray(32768)
+                            val buf = ByteArray(65536) // Увеличенный буфер для скорости
                             var r = input.read(buf)
                             while (isActive && r != -1) {
                                 local += r
@@ -191,10 +152,21 @@ class SpeedTestEngine(private val appContext: Context) {
                 local
             }
             repeat(currentThreads) { jobs.add(spawnWorker()) }
+            
             while (System.currentTimeMillis() - startDown < durationMs) {
                 currentCoroutineContext().ensureActive(); delay(100)
                 val elapsed = (System.currentTimeMillis() - startDown) / 1000.0
                 val elapsedPercent = elapsed / (durationMs / 1000.0)
+                
+                // Если скорость упала до нуля, пробуем перезапустить потоки
+                if (totalDown.get() == 0L && elapsed > 2.0 && !threadsFrozen) {
+                    mutex.withLock {
+                        jobs.clear()
+                        repeat(8) { jobs.add(spawnWorker()) }
+                        currentThreads = 8
+                    }
+                }
+                
                 if (!threadsFrozen && elapsedPercent < 0.7) {
                     val currentSpeed = (totalDown.get() * 8.0 / 1_000_000) / max(elapsed, 0.1)
                     val optimal = getOptimalThreadCount(currentSpeed)
@@ -202,19 +174,20 @@ class SpeedTestEngine(private val appContext: Context) {
                         mutex.withLock { repeat(optimal - currentThreads) { jobs.add(spawnWorker()) }; currentThreads = optimal }
                     }
                 } else if (elapsedPercent >= 0.7) { threadsFrozen = true }
+                
                 emit(SpeedSnapshot(currentSpeed = (totalDown.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), pingMs = avgPing, jitterMs = jitter,
-                    packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download", activeServer = activeServer.name))
+                    packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download"))
             }
             jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val downSpeed = (totalDown.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startDown) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter,
-            packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done", activeServer = activeServer.name))
+            packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done"))
 
         delay(500)
-        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, activeServer = activeServer.name))
+        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalUp = AtomicLong(0L); val startUp = System.currentTimeMillis()
-        val payloadSize = if (downSpeed > 100) 256 * 1024 else 64 * 1024; val payload = ByteArray(payloadSize)
+        val payloadSize = 256 * 1024; val payload = ByteArray(payloadSize)
         currentThreads = 4; threadsFrozen = false
         coroutineScope {
             val jobs = mutableListOf<Deferred<Long>>()
@@ -222,7 +195,7 @@ class SpeedTestEngine(private val appContext: Context) {
                 var local = 0L
                 while (isActive && System.currentTimeMillis() - startUp < durationMs) {
                     currentCoroutineContext().ensureActive()
-                    val call = client.newCall(Request.Builder().url(activeServer.uploadUrl).post(payload.toRequestBody("application/octet-stream".toMediaType())).build())
+                    val call = client.newCall(Request.Builder().url(uploadUrl).post(payload.toRequestBody("application/octet-stream".toMediaType())).build())
                     try { call.execute().use { local += payloadSize; totalUp.addAndGet(payloadSize.toLong()) } }
                     catch (e: CancellationException) { call.cancel(); throw e }
                     catch (_: Exception) { }
@@ -242,13 +215,13 @@ class SpeedTestEngine(private val appContext: Context) {
                     }
                 } else if (elapsedPercent >= 0.7) { threadsFrozen = true }
                 emit(SpeedSnapshot(currentSpeed = (totalUp.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), downloadMbps = downSpeed, pingMs = avgPing,
-                    jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload", activeServer = activeServer.name))
+                    jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload"))
             }
             jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val upSpeed = (totalUp.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startUp) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter,
-            packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "done", activeServer = activeServer.name))
+            packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "done"))
     }.flowOn(Dispatchers.IO)
 }
 
@@ -277,7 +250,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Добавлены резервные серверы (Яндекс).\n- Улучшена стабильность в России."
+                changelogRaw = "Что нового в версии $newVersion:\n- Исправлен сбой загрузки.\n- Убраны нерабочие серверы."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -497,7 +470,7 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("ТЕСТ СКОРОСТИ", fontSize = if (state.isTv) 32.sp else 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Row(verticalAlignment = Alignment.CenterVertically) { 
-                    Text("Сервер: ${state.snapshot.activeServer}", color = Color(0xFF007AFF), fontSize = if (state.isTv) 12.sp else 10.sp)
+                    Text("Сервер: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = if (state.isTv) 12.sp else 10.sp)
                     Spacer(Modifier.width(10.dp))
                     Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = if (state.isTv) 14.sp else 12.sp) 
                 }
