@@ -162,7 +162,7 @@ class SpeedTestEngine(private val appContext: Context) {
         return jitter
     }
 
-        @Suppress("DEPRECATION")
+    @Suppress("DEPRECATION")
     private fun detectConnectionType(): String {
         return try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -195,7 +195,6 @@ class SpeedTestEngine(private val appContext: Context) {
         }
     }
 
-
     suspend fun detectServerColo(): String = withContext(Dispatchers.IO) {
         try {
             client.newCall(Request.Builder().url("https://speed.cloudflare.com/cdn-cgi/trace").build()).execute().use { response ->
@@ -225,7 +224,7 @@ class SpeedTestEngine(private val appContext: Context) {
             currentCoroutineContext().ensureActive()
             try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { } }
             catch (e: Exception) { lostPings++ }
-            delay(100); onProgress(0.4f + (i + 1) / totalPings * 0.6f)
+            delay(100); onProgress(0.4f + (i + 1).toFloat() / totalPings * 0.6f)
         }
         DiagnosticResult(dnsTimes, avgDns, (lostPings.toDouble() / totalPings) * 100.0, totalPings, lostPings, detectConnectionType(), detectServerColo())
     }
@@ -260,8 +259,13 @@ class SpeedTestEngine(private val appContext: Context) {
                     val call = client.newCall(Request.Builder().url(sessionDownloadUrl).build())
                     try {
                         call.execute().use { resp -> resp.body?.byteStream()?.use { input ->
-                            val buf = ByteArray(32768); var r: Int
-                            while (isActive && input.read(buf).also { r = it } != -1) { local += r; totalDown.addAndGet(r.toLong()) }
+                            val buf = ByteArray(32768)
+                            var r = input.read(buf)
+                            while (isActive && r != -1) {
+                                local += r
+                                totalDown.addAndGet(r.toLong())
+                                r = input.read(buf)
+                            }
                         } }
                     } catch (e: CancellationException) { call.cancel(); throw e }
                     catch (_: Exception) { }
@@ -548,7 +552,7 @@ fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgres
                 Spacer(Modifier.height(8.dp)); Text("Version: ${updateInfo.newVersion}", color = Color.White, fontSize = 18.sp)
                 if (updateInfo.expectedSha256.isNotEmpty()) { Spacer(Modifier.height(4.dp)); Text("SHA-256: ${updateInfo.expectedSha256.take(16)}...", color = Color(0xFF34C759), fontSize = 12.sp) }
                 Spacer(Modifier.height(12.dp)); Text("Changelog:", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp))
-                Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 16.sp, lineHeight = 22.sp, maxLines = 8)
+                Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 16.sp, lineHeight = 22.sp)
                 if (isDownloading) { Spacer(Modifier.height(16.dp)); Text("Downloading... ${String.format(Locale.US, "%.0f", downloadProgress * 100)}%", color = Color(0xFF007AFF), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(4.dp)); LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)), color = Color(0xFF007AFF), trackColor = Color.White.copy(alpha = 0.1f)) }
                 if (downloadError != null) { Spacer(Modifier.height(12.dp)); val msg = when (downloadError.type) { UpdateErrorType.PERMISSION -> "Permission required"; UpdateErrorType.NETWORK -> "Network error"; UpdateErrorType.HASH -> "Hash mismatch!"; UpdateErrorType.INSTALL -> "Install failed"; UpdateErrorType.UNKNOWN -> downloadError.message }; Text("Warning: $msg", color = Color(0xFFFF9500), fontSize = 14.sp, fontWeight = FontWeight.Medium) }
                 Spacer(Modifier.height(20.dp))
