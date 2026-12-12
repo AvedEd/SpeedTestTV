@@ -49,24 +49,13 @@ jobs:
           echo "All attempts failed"
           exit 1
 
-      - name: Read Changelog
-        id: changelog
-        run: |
-          if [ -f changelog.txt ]; then
-            echo "BODY<<EOF" >> $GITHUB_ENV
-            cat changelog.txt >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
-          else
-            echo "BODY=Автоматическая сборка" >> $GITHUB_ENV
-          fi
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
           tag_name: v0.2.6
           name: Release v0.2.6
-          body: ${{ env.BODY }}
+          body: "Обновление v0.2.6\n- Новая красивая иконка и баннер для Android TV.\n- Добавлено отображение IP-адреса и типа подключения (Wi-Fi/Ethernet).\n- Улучшена стабильность работы.\n- Исправлены мелкие ошибки интерфейса."
           files: app/build/outputs/apk/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
