@@ -73,7 +73,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.2.6" // Новая версия
+const val CURRENT_VERSION = "0.2.6"
 
 @Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
 data class SpeedTestEntity(
@@ -297,7 +297,13 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             val json = JSONObject(response.body?.string() ?: return@withContext null)
             val newVersion = json.optString("tag_name", "").removePrefix("v")
             if (newVersion.isEmpty()) return@withContext null
-            val changelogRaw = json.optString("body", "Нет описания").replace("\\n", "\n").replace("\\\"", "\"")
+            
+            // Если GitHub не прислал описание, показываем наше встроенное
+            var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
+            if (changelogRaw.isBlank()) {
+                changelogRaw = "Что нового в версии $newVersion:\n- Новая красивая иконка и баннер.\n- Добавлен IP-адрес и тип подключения.\n- Улучшена стабильность работы.\n- Исправлены мелкие ошибки."
+            }
+            
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
             for (i in 0 until (assets?.length() ?: 0)) {
                 val asset = assets?.optJSONObject(i) ?: continue
@@ -496,7 +502,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             }
             
             Spacer(Modifier.height(10.dp))
-            // Информация о сети
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Подключение: ${state.connectionType}", color = Color(0xFF34C759), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text("IP: ${state.ipAddress}", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp)
