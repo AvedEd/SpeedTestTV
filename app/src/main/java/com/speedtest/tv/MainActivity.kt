@@ -162,30 +162,39 @@ class SpeedTestEngine(private val appContext: Context) {
         return jitter
     }
 
-    @Suppress("DEPRECATION")
-    private fun detectConnectionType(): String = try {
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val network = cm?.activeNetwork ?: return@try "No connection"
-            val caps = cm.getNetworkCapabilities(network) ?: return@try "Unknown"
-            when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
-                else -> "Other"
+        @Suppress("DEPRECATION")
+    private fun detectConnectionType(): String {
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val network = cm?.activeNetwork
+                if (network == null) "No connection"
+                else {
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps == null) "Unknown"
+                    else when {
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                        else -> "Other"
+                    }
+                }
+            } else {
+                val info = cm?.activeNetworkInfo
+                when (info?.type) {
+                    ConnectivityManager.TYPE_WIFI -> "Wi-Fi"
+                    ConnectivityManager.TYPE_ETHERNET -> "Ethernet"
+                    ConnectivityManager.TYPE_MOBILE -> "Cellular"
+                    ConnectivityManager.TYPE_VPN -> "VPN"
+                    else -> if (info?.isConnected == true) "Connected" else "No connection"
+                }
             }
-        } else {
-            val info = cm?.activeNetworkInfo
-            when (info?.type) {
-                ConnectivityManager.TYPE_WIFI -> "Wi-Fi"
-                ConnectivityManager.TYPE_ETHERNET -> "Ethernet"
-                ConnectivityManager.TYPE_MOBILE -> "Cellular"
-                ConnectivityManager.TYPE_VPN -> "VPN"
-                else -> if (info?.isConnected == true) "Connected" else "No connection"
-            }
+        } catch (e: Exception) {
+            "Unknown"
         }
-    } catch (e: Exception) { "Unknown" }
+    }
+
 
     suspend fun detectServerColo(): String = withContext(Dispatchers.IO) {
         try {
