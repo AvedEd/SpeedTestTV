@@ -30,6 +30,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,7 +75,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.2.7"
+const val CURRENT_VERSION = "0.2.8"
 
 @Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
 data class SpeedTestEntity(
@@ -301,7 +302,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Исправлено отображение IP-адреса.\n- Улучшена стабильность."
+                changelogRaw = "Что нового в версии $newVersion:\n- Адаптивный интерфейс для телефонов и ТВ.\n- Улучшена стабильность."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -350,7 +351,8 @@ data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning:
     val isCheckingUpdate: Boolean = false, val showNoUpdateDialog: Boolean = false,
     val isDownloading: Boolean = false, val downloadProgress: Float = 0f,
     val downloadError: String? = null, val serverColo: String = "AUTO",
-    val ipAddress: String = "Получение...", val connectionType: String = "Определение...")
+    val ipAddress: String = "Получение...", val connectionType: String = "Определение...",
+    val isTv: Boolean = false)
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
@@ -362,10 +364,14 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     val state: StateFlow<UiState> = _state.asStateFlow()
     
     init {
+        // Определяем ТВ или телефон
+        val uiModeManager = appContext.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+        val isTv = uiModeManager?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        _state.value = _state.value.copy(isTv = isTv)
+
         viewModelScope.launch { try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } } catch (_: Exception) {} }
         viewModelScope.launch { try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) } catch (_: Exception) {} }
         
-        // Правильное определение IP и типа сети
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -443,28 +449,31 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
 }
 
 @Composable
-fun NeonSpeedometer(speedMbps: Double, activeThreads: Int, modifier: Modifier = Modifier) {
+fun NeonSpeedometer(speedMbps: Double, activeThreads: Int, isTv: Boolean, modifier: Modifier = Modifier) {
     var stableMax by remember { mutableStateOf(500.0) }
     LaunchedEffect(speedMbps) { val required = max(500.0, speedMbps * 1.2); if (required > stableMax) stableMax = required else if (stableMax - required > 200) stableMax = max(500.0, required) }
     val targetFraction = (speedMbps / stableMax).coerceIn(0.0, 1.0).toFloat()
     val animatedFraction by animateFloatAsState(targetValue = targetFraction, animationSpec = tween(durationMillis = 100, easing = FastOutSlowInEasing), label = "speed")
     val color = when { animatedFraction < 0.3f -> Color(0xFF007AFF); animatedFraction < 0.7f -> Color(0xFF5856D6); else -> Color(0xFFFF2D55) }
-    Box(modifier = modifier.size(380.dp), contentAlignment = Alignment.Center) {
+    val size = if (isTv) 380.dp else 260.dp
+    val textSize = if (isTv) 84.sp else 56.sp
+    
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val radius = size.minDimension / 2; val center = Offset(size.width / 2, size.height / 2)
+            val radius = this.size.minDimension / 2; val center = Offset(this.size.width / 2, this.size.height / 2)
             drawCircle(color = color.copy(alpha = 0.15f * animatedFraction), radius = radius * 0.75f, center = center)
             drawCircle(color = color.copy(alpha = 0.08f * animatedFraction), radius = radius * 0.95f, center = center)
-            val strokeWidth = 24f; val arcRadius = (size.minDimension - strokeWidth) / 2
+            val strokeWidth = if (isTv) 24f else 16f; val arcRadius = (this.size.minDimension - strokeWidth) / 2
             drawArc(color = Color.White.copy(alpha = 0.1f), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(center.x - arcRadius, center.y - arcRadius), size = Size(arcRadius * 2, arcRadius * 2), style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
             drawArc(brush = Brush.sweepGradient(colors = listOf(color, color.copy(alpha = 0.4f)), center = center), startAngle = 135f, sweepAngle = 270f * animatedFraction, useCenter = false, topLeft = Offset(center.x - arcRadius, center.y - arcRadius), size = Size(arcRadius * 2, arcRadius * 2), style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
-            for (i in 0..10) { val angle = Math.toRadians((135 + i * 27).toDouble()); val inner = arcRadius - 40f; val outer = arcRadius - 12f; drawLine(color = Color.White.copy(alpha = if (i <= animatedFraction * 10) 0.7f else 0.25f), start = Offset(center.x + cos(angle).toFloat() * inner, center.y + sin(angle).toFloat() * inner), end = Offset(center.x + cos(angle).toFloat() * outer, center.y + sin(angle).toFloat() * outer), strokeWidth = 3f, cap = StrokeCap.Round) }
+            for (i in 0..10) { val angle = Math.toRadians((135 + i * 27).toDouble()); val inner = arcRadius - (if (isTv) 40f else 25f); val outer = arcRadius - (if (isTv) 12f else 8f); drawLine(color = Color.White.copy(alpha = if (i <= animatedFraction * 10) 0.7f else 0.25f), start = Offset(center.x + cos(angle).toFloat() * inner, center.y + sin(angle).toFloat() * inner), end = Offset(center.x + cos(angle).toFloat() * outer, center.y + sin(angle).toFloat() * outer), strokeWidth = if (isTv) 3f else 2f, cap = StrokeCap.Round) }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = String.format(Locale.US, "%.1f", speedMbps), fontSize = 84.sp, fontWeight = FontWeight.Bold, color = Color.White, style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(color = color.copy(alpha = 0.6f), blurRadius = 12f)))
-            Text("Mbps", color = Color.White.copy(alpha = 0.6f), fontSize = 22.sp, fontWeight = FontWeight.Light)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.Center) { repeat(activeThreads) { Box(modifier = Modifier.size(8.dp).padding(2.dp).background(color, RoundedCornerShape(2.dp))) } }
-            Text("$activeThreads потоков", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+            Text(text = String.format(Locale.US, "%.1f", speedMbps), fontSize = textSize, fontWeight = FontWeight.Bold, color = Color.White, style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(color = color.copy(alpha = 0.6f), blurRadius = if (isTv) 12f else 6f)))
+            Text("Mbps", color = Color.White.copy(alpha = 0.6f), fontSize = if (isTv) 22.sp else 16.sp, fontWeight = FontWeight.Light)
+            Spacer(Modifier.height(if (isTv) 8.dp else 4.dp))
+            Row(horizontalArrangement = Arrangement.Center) { repeat(activeThreads) { Box(modifier = Modifier.size(if (isTv) 8.dp else 6.dp).padding(if (isTv) 2.dp else 1.dp).background(color, RoundedCornerShape(2.dp))) } }
+            Text("$activeThreads потоков", color = Color.White.copy(alpha = 0.5f), fontSize = if (isTv) 14.sp else 10.sp)
         }
     }
 }
@@ -515,36 +524,46 @@ fun NoUpdateDialog(onDismiss: () -> Unit) {
 
 @Composable
 fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(40.dp)) {
+    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(if (state.isTv) 40.dp else 16.dp)) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("ТЕСТ СКОРОСТИ", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Row(verticalAlignment = Alignment.CenterVertically) { Text("Сервер: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = 12.sp); Spacer(Modifier.width(10.dp)); Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp) }
+                Text("ТЕСТ СКОРОСТИ", fontSize = if (state.isTv) 36.sp else 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Сервер: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = if (state.isTv) 12.sp else 10.sp); Spacer(Modifier.width(10.dp)); Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = if (state.isTv) 14.sp else 12.sp) }
             }
             
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (state.isTv) 10.dp else 4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Подключение: ${state.connectionType}", color = Color(0xFF34C759), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text("IP: ${state.ipAddress}", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp)
+                Text("Сеть: ${state.connectionType}", color = Color(0xFF34C759), fontSize = if (state.isTv) 14.sp else 12.sp, fontWeight = FontWeight.Medium)
+                Text("IP: ${state.ipAddress}", color = Color.White.copy(alpha = 0.6f), fontSize = if (state.isTv) 14.sp else 12.sp)
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (state.isTv) 20.dp else 10.dp))
 
             if (state.snapshot.phase == "done") {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LiquidGlassCard(modifier = Modifier.size(width = 220.dp, height = 100.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold) } }
-                    LiquidGlassCard(modifier = Modifier.size(width = 220.dp, height = 100.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ОТДАЧА", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold) } }
+                    LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 220.dp else 150.dp, height = if (state.isTv) 100.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = if (state.isTv) 28.sp else 20.sp, fontWeight = FontWeight.Bold) } }
+                    LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 220.dp else 150.dp, height = if (state.isTv) 100.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ОТДАЧА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = if (state.isTv) 28.sp else 20.sp, fontWeight = FontWeight.Bold) } }
                 }
             } else {
-                val statusText = when (state.snapshot.phase) { "ping" -> "Пинг: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} мс"; "ping_done" -> "Пинг: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} мс | Потери: ${String.format(Locale.US, "%.1f", state.snapshot.packetLoss)}%"; "download" -> "Загрузка: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps (потоков: ${state.snapshot.activeThreads})"; "upload" -> "Отдача: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps (потоков: ${state.snapshot.activeThreads})"; "error" -> "Ошибка теста. Попробуйте снова."; else -> "Нажмите СТАРТ" }
-                Text(statusText, color = Color.White.copy(alpha = 0.85f), fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                val statusText = when (state.snapshot.phase) { "ping" -> "Пинг: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} мс"; "ping_done" -> "Пинг: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} мс | Потери: ${String.format(Locale.US, "%.1f", state.snapshot.packetLoss)}%"; "download" -> "Загрузка: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps"; "upload" -> "Отдача: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps"; "error" -> "Ошибка теста."; else -> "Нажмите СТАРТ" }
+                Text(statusText, color = Color.White.copy(alpha = 0.85f), fontSize = if (state.isTv) 22.sp else 16.sp, fontWeight = FontWeight.Medium)
             }
-            Spacer(Modifier.height(20.dp))
-            NeonSpeedometer(speedMbps = state.snapshot.currentSpeed, activeThreads = state.snapshot.activeThreads)
-            Spacer(Modifier.height(30.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                Button(onClick = onAnalyticsClick, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("ИСТОРИЯ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(if (state.isTv) 20.dp else 10.dp))
+            NeonSpeedometer(speedMbps = state.snapshot.currentSpeed, activeThreads = state.snapshot.activeThreads, isTv = state.isTv)
+            Spacer(Modifier.height(if (state.isTv) 30.dp else 15.dp))
+            
+            // Адаптивные кнопки
+            if (state.isTv) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onAnalyticsClick, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("ИСТОРИЯ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "..." else "СТАРТ", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onAnalyticsClick, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("ИСТОРИЯ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
             }
         }
         if (state.updateInfo != null) UpdateDialog(updateInfo = state.updateInfo!!, isDownloading = state.isDownloading, downloadProgress = state.downloadProgress, downloadError = state.downloadError, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
@@ -555,11 +574,11 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
 @Composable
 fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear: () -> Unit) {
     val dateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
-    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(40.dp)) {
+    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(if (LocalConfiguration.current.screenWidthDp > 600) 40.dp else 16.dp)) {
         Column {
-            Text("ИСТОРИЯ", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White); Spacer(Modifier.height(20.dp))
+            Text("ИСТОРИЯ", fontSize = if (LocalConfiguration.current.screenWidthDp > 600) 32.sp else 24.sp, fontWeight = FontWeight.Bold, color = Color.White); Spacer(Modifier.height(20.dp))
             if (history.isEmpty()) { Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) { Text("История пуста", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp) } }
-            else { LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(history, key = { it.id }) { test -> LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(dateFormat.format(Date(test.timestamp)), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp); Spacer(Modifier.height(4.dp)); Text("↓ ${String.format(Locale.US, "%.1f", test.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 20.sp, fontWeight = FontWeight.Bold); Text("↑ ${String.format(Locale.US, "%.1f", test.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 14.sp); Text("Сервер: ${test.serverColo}", color = Color(0xFF5856D6), fontSize = 10.sp) }; Column(horizontalAlignment = Alignment.End) { Text("Пинг: ${String.format(Locale.US, "%.0f", test.pingMs)} мс", color = Color(0xFFFF9500), fontSize = 14.sp); Text("Джиттер: ${String.format(Locale.US, "%.1f", test.jitterMs)} мс", color = Color(0xFFFF2D55), fontSize = 12.sp); Text("Потери: ${String.format(Locale.US, "%.1f", test.packetLoss)}%", color = Color(0xFFFF3B30), fontSize = 12.sp) } } } } } }
+            else { LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(history, key = { it.id }) { test -> LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(dateFormat.format(Date(test.timestamp)), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp); Spacer(Modifier.height(4.dp)); Text("↓ ${String.format(Locale.US, "%.1f", test.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 20.sp, fontWeight = FontWeight.Bold); Text("↑ ${String.format(Locale.US, "%.1f", test.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 14.sp) }; Column(horizontalAlignment = Alignment.End) { Text("Пинг: ${String.format(Locale.US, "%.0f", test.pingMs)} мс", color = Color(0xFFFF9500), fontSize = 14.sp); Text("Джиттер: ${String.format(Locale.US, "%.1f", test.jitterMs)} мс", color = Color(0xFFFF2D55), fontSize = 12.sp); Text("Потери: ${String.format(Locale.US, "%.1f", test.packetLoss)}%", color = Color(0xFFFF3B30), fontSize = 12.sp) } } } } } }
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Button(onClick = onBack, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("НАЗАД", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }; Button(onClick = onClear, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF2D55))) { Text("ОЧИСТИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } }
         }
