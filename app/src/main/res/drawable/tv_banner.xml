@@ -5,17 +5,23 @@
     android:viewportWidth="320"
     android:viewportHeight="180">
     <path android:fillColor="#0A0A0F" android:pathData="M0,0h320v180h-320z" />
-    <path android:fillColor="#007AFF" android:fillAlpha="0.05" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#007AFF" android:fillAlpha="0.1" android:pathData="M0,0h320v180h-320z" />
     
-    <path android:fillColor="#00000000" android:strokeColor="#007AFF" android:strokeWidth="4" android:pathData="M 160,90 m -60,0 a 60,60 0 1,1 120,0" />
-    <path android:fillColor="#00000000" android:strokeColor="#5856D6" android:strokeWidth="4" android:pathData="M 220,90 a 60,60 0 0,1 -60,60" />
+    <!-- Неоновое свечение -->
+    <path android:fillColor="#007AFF" android:fillAlpha="0.2" android:pathData="M 160,90 m -70,0 a 70,70 0 1,1 140,0 a 70,70 0 1,1 -140,0" />
     
-    <path android:fillColor="#FFFFFF" android:pathData="M 110,110 L 210,110 L 210,115 L 110,115 Z" />
-    <path android:fillColor="#007AFF" android:pathData="M 110,125 L 210,125 L 210,128 L 110,128 Z" />
+    <!-- Спидометр -->
+    <path android:fillColor="#00000000" android:strokeColor="#007AFF" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M 100,110 A 60,60 0 0,1 220,110" />
+    <path android:fillColor="#00000000" android:strokeColor="#5856D6" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M 220,110 A 60,60 0 0,1 160,150" />
     
-    <path android:fillColor="#34C759" android:pathData="M 130,70 L 120,60 L 110,70 Z" />
-    <path android:fillColor="#34C759" android:pathData="M 120,60 L 120,80 L 130,80 L 130,60 Z" />
+    <!-- Текст -->
+    <path android:fillColor="#FFFFFF" android:pathData="M 120,160 L 200,160 L 200,165 L 120,165 Z" />
+    <path android:fillColor="#007AFF" android:pathData="M 130,172 L 190,172 L 190,174 L 130,174 Z" />
     
-    <path android:fillColor="#FF9500" android:pathData="M 190,110 L 200,120 L 210,110 Z" />
-    <path android:fillColor="#FF9500" android:pathData="M 200,100 L 200,120 L 210,120 L 210,100 Z" />
+    <!-- Стрелки -->
+    <path android:fillColor="#34C759" android:pathData="M 110,80 L 100,70 L 90,80 Z" />
+    <path android:fillColor="#34C759" android:pathData="M 100,70 L 100,90 L 110,90 L 110,70 Z" />
+    
+    <path android:fillColor="#FF9500" android:pathData="M 210,120 L 220,130 L 230,120 Z" />
+    <path android:fillColor="#FF9500" android:pathData="M 220,110 L 220,130 L 230,130 L 230,110 Z" />
 </vector>
