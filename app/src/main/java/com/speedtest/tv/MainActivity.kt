@@ -105,18 +105,27 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile private var INSTANCE: AppDatabase? = null
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE speed_tests ADD COLUMN packetLoss REAL NOT NULL DEFAULT 0.0")
-                db.execSQL("ALTER TABLE speed_tests ADD COLUMN activeThreads INTEGER NOT NULL DEFAULT 1")
+                val cursor = db.query("PRAGMA table_info(speed_tests)")
+                val columns = mutableSetOf<String>()
+                cursor.use { while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name"))) }
+                if ("packetLoss" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN packetLoss REAL NOT NULL DEFAULT 0.0")
+                if ("activeThreads" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN activeThreads INTEGER NOT NULL DEFAULT 1")
             }
         }
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE speed_tests ADD COLUMN serverColo TEXT NOT NULL DEFAULT 'AUTO'")
+                val cursor = db.query("PRAGMA table_info(speed_tests)")
+                val columns = mutableSetOf<String>()
+                cursor.use { while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name"))) }
+                if ("serverColo" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN serverColo TEXT NOT NULL DEFAULT 'AUTO'")
             }
         }
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE speed_tests ADD COLUMN expectedSpeedAtTest REAL NOT NULL DEFAULT 100.0")
+                val cursor = db.query("PRAGMA table_info(speed_tests)")
+                val columns = mutableSetOf<String>()
+                cursor.use { while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name"))) }
+                if ("expectedSpeedAtTest" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN expectedSpeedAtTest REAL NOT NULL DEFAULT 100.0")
             }
         }
         fun getInstance(context: Context): AppDatabase {
@@ -124,7 +133,8 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext, AppDatabase::class.java, "speed_db"
                 ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build().also { INSTANCE = it }
             }
         }
     }
@@ -190,9 +200,7 @@ class SpeedTestEngine(private val appContext: Context) {
                     else -> if (info?.isConnected == true) "Connected" else "No connection"
                 }
             }
-        } catch (e: Exception) {
-            "Unknown"
-        }
+        } catch (e: Exception) { "Unknown" }
     }
 
     suspend fun detectServerColo(): String = withContext(Dispatchers.IO) {
@@ -287,7 +295,7 @@ class SpeedTestEngine(private val appContext: Context) {
                 emit(SpeedSnapshot(currentSpeed = (totalDown.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), pingMs = avgPing, jitterMs = jitter,
                     packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download"))
             }
-            jobs.forEach { try { it.await() } catch (_: Exception) { } }
+            jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val downSpeed = (totalDown.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startDown) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter,
@@ -325,7 +333,7 @@ class SpeedTestEngine(private val appContext: Context) {
                 emit(SpeedSnapshot(currentSpeed = (totalUp.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), downloadMbps = downSpeed, pingMs = avgPing,
                     jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload"))
             }
-            jobs.forEach { try { it.await() } catch (_: Exception) { } }
+            jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val upSpeed = (totalUp.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startUp) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter,
@@ -431,13 +439,22 @@ data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning:
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
-    private val dao = AppDatabase.getInstance(context).speedTestDao()
+    private val appContext = context.applicationContext
+    private val dao: SpeedTestDao? by lazy {
+        try { AppDatabase.getInstance(appContext).speedTestDao() }
+        catch (e: Exception) { android.util.Log.e("SpeedTest", "DB init failed", e); null }
+    }
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
-    private val appContext = context.applicationContext
     init {
-        viewModelScope.launch { dao.getAll().collect { _state.value = _state.value.copy(history = it) } }
-        viewModelScope.launch { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) }
+        viewModelScope.launch {
+            try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } }
+            catch (e: Exception) { android.util.Log.e("SpeedTest", "History collect failed", e) }
+        }
+        viewModelScope.launch {
+            try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) }
+            catch (_: Exception) { }
+        }
     }
     fun startTest() {
         if (_state.value.isRunning) return
@@ -446,7 +463,10 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
             try {
                 engine.runFullTest(serverColo = _state.value.serverColo).collect { snap ->
                     _state.value = _state.value.copy(snapshot = snap)
-                    if (snap.phase == "done") withContext(Dispatchers.IO) { dao.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs, packetLoss = snap.packetLoss, activeThreads = snap.activeThreads, serverColo = snap.serverColo, expectedSpeedAtTest = _state.value.expectedSpeed)) }
+                    if (snap.phase == "done") withContext(Dispatchers.IO) {
+                        try { dao?.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs, packetLoss = snap.packetLoss, activeThreads = snap.activeThreads, serverColo = snap.serverColo, expectedSpeedAtTest = _state.value.expectedSpeed)) }
+                        catch (e: Exception) { android.util.Log.e("SpeedTest", "Insert failed", e) }
+                    }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _state.value = _state.value.copy(snapshot = _state.value.snapshot.copy(phase = "error")) }
@@ -463,7 +483,7 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
         }
     }
     fun setExpectedSpeed(speed: Double) { _state.value = _state.value.copy(expectedSpeed = speed.coerceIn(1.0, 10000.0)) }
-    fun clearHistory() { viewModelScope.launch { dao.clear() } }
+    fun clearHistory() { viewModelScope.launch { try { dao?.clear() } catch (e: Exception) { android.util.Log.e("SpeedTest", "Clear failed", e) } } }
     fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null, isDownloading = false, downloadProgress = 0f, downloadError = null, downloadedApkFile = null) }
     fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
     fun retryInstallAfterPermission() {
