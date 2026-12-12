@@ -5,7 +5,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- TV: leanback не обязателен — работает и на телефонах -->
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
@@ -14,7 +13,7 @@
         android:required="false" />
 
     <application
-        android:label="Speed Test"
+        android:label="@string/app_name"
         android:theme="@style/Theme.SpeedTestTV"
         android:banner="@drawable/ic_launcher"
         android:icon="@drawable/ic_launcher"
@@ -26,14 +25,12 @@
             android:exported="true"
             android:theme="@style/Theme.SpeedTestTV"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
-            
-            <!-- TV Launcher -->
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            
-            <!-- Phone Launcher -->
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
