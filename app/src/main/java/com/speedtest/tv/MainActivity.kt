@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -72,7 +73,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.2.5" // Подняли версию для обновлений
+const val CURRENT_VERSION = "0.2.6" // Новая версия
 
 @Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
 data class SpeedTestEntity(
@@ -342,7 +343,8 @@ data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning:
     val history: List<SpeedTestEntity> = emptyList(), val updateInfo: UpdateInfo? = null,
     val isCheckingUpdate: Boolean = false, val showNoUpdateDialog: Boolean = false,
     val isDownloading: Boolean = false, val downloadProgress: Float = 0f,
-    val downloadError: String? = null, val serverColo: String = "AUTO")
+    val downloadError: String? = null, val serverColo: String = "AUTO",
+    val ipAddress: String = "Загрузка...", val connectionType: String = "Определение...")
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
@@ -355,6 +357,28 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     init {
         viewModelScope.launch { try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } } catch (_: Exception) {} }
         viewModelScope.launch { try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) } catch (_: Exception) {} }
+        viewModelScope.launch { 
+            try { 
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val network = cm?.activeNetwork
+                val caps = cm?.getNetworkCapabilities(network)
+                val type = when {
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная"
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true -> "VPN"
+                    else -> "Неизвестно"
+                }
+                val ip = if (type == "Wi-Fi") {
+                    @Suppress("DEPRECATION")
+                    val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    @Suppress("DEPRECATION")
+                    val ipInt = wm?.connectionInfo?.ipAddress ?: 0
+                    if (ipInt == 0) "Нет IP" else String.format("%d.%d.%d.%d", (ipInt and 0xff), (ipInt shr 8 and 0xff), (ipInt shr 16 and 0xff), (ipInt shr 24 and 0xff))
+                } else "Получение..."
+                _state.value = _state.value.copy(connectionType = type, ipAddress = ip)
+            } catch (_: Exception) {} 
+        }
     }
     fun startTest() {
         if (_state.value.isRunning) return
@@ -470,7 +494,15 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
                 Text("ТЕСТ СКОРОСТИ", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("Сервер: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = 12.sp); Spacer(Modifier.width(10.dp)); Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp) }
             }
+            
+            Spacer(Modifier.height(10.dp))
+            // Информация о сети
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Подключение: ${state.connectionType}", color = Color(0xFF34C759), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("IP: ${state.ipAddress}", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp)
+            }
             Spacer(Modifier.height(20.dp))
+
             if (state.snapshot.phase == "done") {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     LiquidGlassCard(modifier = Modifier.size(width = 220.dp, height = 100.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold) } }
