@@ -53,7 +53,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v0.2.1
+          tag_name: v0.2.3
           name: Speed Test v0.2.1 (Critical Fixes + JSON Parser + Migration)
           body: |
             🔧 **Критические исправления по результатам code review!**
