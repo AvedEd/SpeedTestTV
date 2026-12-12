@@ -1,4 +1,4 @@
-name: Build & Release Android TV APK
+name: Build & Release Android TV+Phone APK
 
 on:
   push:
@@ -53,25 +53,21 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          tag_name: v0.2.3
-          name: Speed Test v0.2.1 (Critical Fixes + JSON Parser + Migration)
+          tag_name: v0.2.4
+          name: Speed Test v0.2.4 (Android 5+ TV+Phone)
           body: |
-            🔧 **Критические исправления по результатам code review!**
+            📱 **Теперь работает на Android 5+ и на телефонах!**
             
-            **Что исправлено в версии 0.2.1:**
-            - 🌐 Реальное определение типа соединения (Wi-Fi/Ethernet/VPN) через ConnectivityManager
-            - 📊 Убран обманчивый MTU из UI (был хардкод 1500)
-            - 🔐 SHA-256 проверка APK теперь обязательна, если GitHub вернул хеш
-            - 📦 org.json вместо ненадёжных regex для парсинга GitHub API
-            - ⚡ AtomicLong для потокобезопасных счётчиков байт
-            - 🧵 Заморозка добавления потоков после 70% времени теста
-            - 📱 Адаптивный payload для upload (256KB для гигабита)
-            - 💾 Сохранение пути APK после запроса разрешения — не нужно скачивать заново
-            - 🔄 Migration 2→3 для Room — история тестов сохраняется при обновлении
-            - 🌍 Locale.US везде — числа всегда с точкой, не с запятой
-            - 📏 Динамический maxSpeed спидометра (не упирается в 500 на гигабите)
-            - 🛡️ Защита диалога обновления от закрытия во время скачивания
-            - 🔄 Кнопка "Повторить" в диагностике показывается только после запуска
+            **Что нового в версии 0.2.4:**
+            - 📱 Поддержка Android 5.0 (API 21) и выше
+            - 📺 Dual launcher — работает на TV-приставках и телефонах
+            - 🔧 Исправлен баг с coroutineContext (краш при тесте)
+            - 🌐 Fallback для определения типа сети на Android 5-6
+            - 📦 Fallback для установки APK на Android 5-7
+            - 🎯 Ping теперь измеряется корректно (убран двойной execute)
+            - 📊 Гистерезис maxSpeed работает в обе стороны
+            - 🛡️ SHA-256 проверка всегда выполняется
+            - 🚫 Убраны эмодзи (риск "тофу" на TV)
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: false
         env:
