@@ -64,7 +64,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.3.3"
+const val CURRENT_VERSION = "0.3.4"
 
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
@@ -74,12 +74,14 @@ data class SpeedSnapshot(
 )
 
 class SpeedTestEngine(private val appContext: Context) {
-    private val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
-    private val sessionDownloadUrl = "https://speed.cloudflare.com/__down?bytes=50000000"
+    // Увеличили таймауты, чтобы тест не срывался на медленном соединении
+    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    // Используем более крупный файл для загрузки, чтобы точнее замерить скорость
+    private val sessionDownloadUrl = "https://speed.cloudflare.com/__down?bytes=100000000"
     private val sessionUploadUrl = "https://speed.cloudflare.com/__up"
 
     private fun getOptimalThreadCount(speed: Double): Int = when {
-        speed < 10.0 -> 2; speed < 50.0 -> 4; speed < 200.0 -> 6; else -> 8
+        speed < 10.0 -> 4; speed < 50.0 -> 6; speed < 200.0 -> 8; else -> 8
     }
 
     private fun calculateJitter(pings: List<Double>): Double {
@@ -121,7 +123,7 @@ class SpeedTestEngine(private val appContext: Context) {
         // DOWNLOAD
         emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalDown = AtomicLong(0L); val startDown = System.currentTimeMillis()
-        var currentThreads = 2; var threadsFrozen = false; val mutex = Mutex()
+        var currentThreads = 4; var threadsFrozen = false; val mutex = Mutex()
         coroutineScope {
             val jobs = mutableListOf<Deferred<Long>>()
             fun spawnWorker(): Deferred<Long> = async {
@@ -165,11 +167,11 @@ class SpeedTestEngine(private val appContext: Context) {
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter,
             packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done"))
 
-        delay(500)
+        delay(500) // Пауза для перехода
         emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalUp = AtomicLong(0L); val startUp = System.currentTimeMillis()
         val payloadSize = if (downSpeed > 100) 256 * 1024 else 64 * 1024; val payload = ByteArray(payloadSize)
-        currentThreads = 2; threadsFrozen = false
+        currentThreads = 4; threadsFrozen = false
         coroutineScope {
             val jobs = mutableListOf<Deferred<Long>>()
             fun spawnWorker(): Deferred<Long> = async {
@@ -231,7 +233,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Умный вердикт.\n- Убрана история."
+                changelogRaw = "Что нового в версии $newVersion:\n- Исправлен сбой теста (0 Mbps).\n- Умный вердикт и обработка ошибок."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -462,16 +464,19 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
 
             Crossfade(targetState = state.snapshot.phase, label = "content_anim") { phase ->
                 if (phase == "done") {
-                    // Результаты теста (теперь с вердиктом)
+                    // Умный вердикт с проверкой на ошибки
+                    val isError = state.snapshot.downloadMbps == 0.0 || state.snapshot.uploadMbps == 0.0
                     val verdict = when {
+                        isError -> "Ошибка сети (Сервер не отвечает)"
                         state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> "Отлично для 4K и игр"
                         state.snapshot.downloadMbps >= 20 -> "Хорошо для Full HD видео"
                         else -> "Может тормозить видео"
                     }
                     val verdictColor = when {
-                        state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> Color(0xFF34C759) // Зеленый
-                        state.snapshot.downloadMbps >= 20 -> Color(0xFFFF9500) // Оранжевый
-                        else -> Color(0xFFFF3B30) // Красный
+                        isError -> Color(0xFFFF3B30)
+                        state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> Color(0xFF34C759)
+                        state.snapshot.downloadMbps >= 20 -> Color(0xFFFF9500)
+                        else -> Color(0xFFFF3B30)
                     }
                     
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -489,7 +494,7 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
                         "download" -> "Загрузка: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps"
                         "download_done" -> "Подготовка к отдаче..."
                         "upload" -> "Отдача: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps"
-                        "error" -> "Ошибка теста."
+                        "error" -> "Ошибка теста. Попробуйте снова."
                         else -> "Нажмите СТАРТ"
                     }
                     Text(statusText, color = Color.White.copy(alpha = 0.85f), fontSize = if (state.isTv) 20.sp else 16.sp, fontWeight = FontWeight.Medium)
