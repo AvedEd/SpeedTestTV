@@ -75,7 +75,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.3.0"
+const val CURRENT_VERSION = "0.3.2"
 
 @Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
 data class SpeedTestEntity(
@@ -145,12 +145,11 @@ data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
     val pingMs: Double = 0.0, val jitterMs: Double = 0.0, val packetLoss: Double = 0.0,
     val currentSpeed: Double = 0.0, val activeThreads: Int = 1,
-    val serverColo: String = "AUTO", val phase: String = "idle",
-    val pingDetails: Map<String, Double> = emptyMap()
+    val serverColo: String = "AUTO", val phase: String = "idle"
 )
 
 class SpeedTestEngine(private val appContext: Context) {
-    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
     private val sessionDownloadUrl = "https://speed.cloudflare.com/__down?bytes=50000000"
     private val sessionUploadUrl = "https://speed.cloudflare.com/__up"
 
@@ -177,7 +176,7 @@ class SpeedTestEngine(private val appContext: Context) {
     fun runFullTest(durationMs: Long = 10_000, serverColo: String = "AUTO") = flow {
         emit(SpeedSnapshot(phase = "ping", serverColo = serverColo))
         
-        // 1. Основной пинг (Cloudflare)
+        // Основной пинг (Cloudflare)
         val pings = mutableListOf<Double>(); var lostPackets = 0; val totalPings = 10
         repeat(totalPings) { idx ->
             currentCoroutineContext().ensureActive()
@@ -191,33 +190,12 @@ class SpeedTestEngine(private val appContext: Context) {
                 packetLoss = (lostPackets.toDouble() / (idx + 1)) * 100.0, serverColo = serverColo, phase = "ping"))
         }
         
-        // 2. Дополнительные пинги (Google, YouTube, CS2, Dota 2)
-        val pingDetails = mutableMapOf<String, Double>()
-        val targets = mapOf(
-            "Google (8.8.8.8)" to "https://dns.google",
-            "YouTube" to "https://www.youtube.com",
-            "CS2 (Valve)" to "https://api.steampowered.com",
-            "Dota 2" to "https://www.dota2.com"
-        )
-        for ((name, url) in targets) {
-            currentCoroutineContext().ensureActive()
-            val start = System.nanoTime()
-            try {
-                client.newCall(Request.Builder().url(url).head().build()).execute().use { }
-                val ping = (System.nanoTime() - start) / 1_000_000.0
-                pingDetails[name] = ping
-            } catch (e: Exception) {
-                pingDetails[name] = -1.0
-            }
-            emit(SpeedSnapshot(phase = "ping", serverColo = serverColo, pingDetails = pingDetails))
-        }
-
         val avgPing = if (pings.isEmpty()) 0.0 else pings.average(); val jitter = calculateJitter(pings)
         val packetLoss = (lostPackets.toDouble() / totalPings) * 100.0
-        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, phase = "ping_done", pingDetails = pingDetails))
+        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, phase = "ping_done"))
 
         // DOWNLOAD
-        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, pingDetails = pingDetails))
+        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalDown = AtomicLong(0L); val startDown = System.currentTimeMillis()
         var currentThreads = 2; var threadsFrozen = false; val mutex = Mutex()
         coroutineScope {
@@ -255,16 +233,16 @@ class SpeedTestEngine(private val appContext: Context) {
                     }
                 } else if (elapsedPercent >= 0.7) { threadsFrozen = true }
                 emit(SpeedSnapshot(currentSpeed = (totalDown.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), pingMs = avgPing, jitterMs = jitter,
-                    packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download", pingDetails = pingDetails))
+                    packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download"))
             }
             jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val downSpeed = (totalDown.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startDown) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter,
-            packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done", pingDetails = pingDetails))
+            packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done"))
 
         delay(500) // Пауза для плавности
-        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, pingDetails = pingDetails))
+        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalUp = AtomicLong(0L); val startUp = System.currentTimeMillis()
         val payloadSize = if (downSpeed > 100) 256 * 1024 else 64 * 1024; val payload = ByteArray(payloadSize)
         currentThreads = 2; threadsFrozen = false
@@ -294,13 +272,13 @@ class SpeedTestEngine(private val appContext: Context) {
                     }
                 } else if (elapsedPercent >= 0.7) { threadsFrozen = true }
                 emit(SpeedSnapshot(currentSpeed = (totalUp.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), downloadMbps = downSpeed, pingMs = avgPing,
-                    jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload", pingDetails = pingDetails))
+                    jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload"))
             }
             jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val upSpeed = (totalUp.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startUp) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter,
-            packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "done", pingDetails = pingDetails))
+            packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "done"))
     }.flowOn(Dispatchers.IO)
 }
 
@@ -329,7 +307,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Добавлены пинги до Google, YouTube, CS2, Dota 2.\n- Плавные анимации."
+                changelogRaw = "Что нового в версии $newVersion:\n- Убраны зависающие пинги.\n- Плавные анимации."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -567,7 +545,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             }
             Spacer(Modifier.height(if (state.isTv) 15.dp else 10.dp))
 
-            // Анимация переключения контента
             Crossfade(targetState = state.snapshot.phase, label = "content_anim") { phase ->
                 if (phase == "done") {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -592,21 +569,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             NeonSpeedometer(speedMbps = state.snapshot.currentSpeed, activeThreads = state.snapshot.activeThreads, isTv = state.isTv)
             Spacer(Modifier.height(if (state.isTv) 20.dp else 15.dp))
             
-            // Блок дополнительных пингов (появляется только при наличии данных)
-            AnimatedVisibility(visible = state.snapshot.pingDetails.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 15.dp)) {
-                    state.snapshot.pingDetails.forEach { (name, ping) ->
-                        LiquidGlassCard(modifier = Modifier.height(40.dp).widthIn(min = 100.dp)) {
-                            Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(name.substringBefore(" ("), color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (ping < 0) "X" else "${String.format(Locale.US, "%.0f", ping)}мс", color = if (ping < 0 || ping > 100) Color(0xFFFF3B30) else Color(0xFF34C759), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-
             if (state.isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
