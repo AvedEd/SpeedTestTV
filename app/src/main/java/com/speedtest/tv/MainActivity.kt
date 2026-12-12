@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -62,6 +61,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,7 +74,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.2.6"
+const val CURRENT_VERSION = "0.2.7"
 
 @Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
 data class SpeedTestEntity(
@@ -298,10 +299,9 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             val newVersion = json.optString("tag_name", "").removePrefix("v")
             if (newVersion.isEmpty()) return@withContext null
             
-            // Если GitHub не прислал описание, показываем наше встроенное
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Новая красивая иконка и баннер.\n- Добавлен IP-адрес и тип подключения.\n- Улучшена стабильность работы.\n- Исправлены мелкие ошибки."
+                changelogRaw = "Что нового в версии $newVersion:\n- Исправлено отображение IP-адреса.\n- Улучшена стабильность."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -350,7 +350,7 @@ data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning:
     val isCheckingUpdate: Boolean = false, val showNoUpdateDialog: Boolean = false,
     val isDownloading: Boolean = false, val downloadProgress: Float = 0f,
     val downloadError: String? = null, val serverColo: String = "AUTO",
-    val ipAddress: String = "Загрузка...", val connectionType: String = "Определение...")
+    val ipAddress: String = "Получение...", val connectionType: String = "Определение...")
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
@@ -360,11 +360,14 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     }
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+    
     init {
         viewModelScope.launch { try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } } catch (_: Exception) {} }
         viewModelScope.launch { try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) } catch (_: Exception) {} }
-        viewModelScope.launch { 
-            try { 
+        
+        // Правильное определение IP и типа сети
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
                 val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 val network = cm?.activeNetwork
                 val caps = cm?.getNetworkCapabilities(network)
@@ -375,17 +378,32 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true -> "VPN"
                     else -> "Неизвестно"
                 }
-                val ip = if (type == "Wi-Fi") {
-                    @Suppress("DEPRECATION")
-                    val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                    @Suppress("DEPRECATION")
-                    val ipInt = wm?.connectionInfo?.ipAddress ?: 0
-                    if (ipInt == 0) "Нет IP" else String.format("%d.%d.%d.%d", (ipInt and 0xff), (ipInt shr 8 and 0xff), (ipInt shr 16 and 0xff), (ipInt shr 24 and 0xff))
-                } else "Получение..."
-                _state.value = _state.value.copy(connectionType = type, ipAddress = ip)
-            } catch (_: Exception) {} 
+                
+                var ip = "Нет IP"
+                val interfaces = NetworkInterface.getNetworkInterfaces()
+                while (interfaces.hasMoreElements()) {
+                    val iface = interfaces.nextElement()
+                    if (iface.isUp && !iface.isLoopback) {
+                        val addresses = iface.inetAddresses
+                        while (addresses.hasMoreElements()) {
+                            val addr = addresses.nextElement()
+                            if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                                ip = addr.hostAddress ?: "Нет IP"
+                            }
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(connectionType = type, ipAddress = ip)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(ipAddress = "Ошибка IP")
+                }
+            }
         }
     }
+    
     fun startTest() {
         if (_state.value.isRunning) return
         _state.value = _state.value.copy(isRunning = true, snapshot = SpeedSnapshot(), showNoUpdateDialog = false)
@@ -401,9 +419,11 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
             finally { _state.value = _state.value.copy(isRunning = false) }
         }
     }
+    
     fun clearHistory() { viewModelScope.launch { try { dao?.clear() } catch (_: Exception) {} } }
     fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null, isDownloading = false, downloadProgress = 0f, downloadError = null) }
     fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
+    
     fun installUpdate() {
         val update = _state.value.updateInfo ?: return
         _state.value = _state.value.copy(isDownloading = true, downloadProgress = 0f, downloadError = null)
@@ -414,6 +434,7 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
             )
         }
     }
+    
     fun checkForUpdates() {
         if (_state.value.isCheckingUpdate) return
         _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null, showNoUpdateDialog = false, downloadError = null, isDownloading = false)
