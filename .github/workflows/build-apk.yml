@@ -1,8 +1,8 @@
 name: Build Release APK
 
 on:
-  push:
-    branches: [ "main", "master" ]
+  # Убрали автоматический запуск по push. 
+  # Теперь сборка запускается ТОЛЬКО вручную через вкладку Actions.
   workflow_dispatch:
 
 jobs:
@@ -49,13 +49,19 @@ jobs:
           echo "All attempts failed"
           exit 1
 
+      - name: Read Version
+        id: get_version
+        run: |
+          VERSION=$(grep 'CURRENT_VERSION =' app/src/main/java/com/speedtest/tv/MainActivity.kt | head -n 1 | cut -d'"' -f2)
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
-          tag_name: v0.2.9
-          name: Release v0.2.9
-          body: "Обновление v0.2.9\n- Устранены зависания при переходе между этапами.\n- Кнопки больше не уходят за пределы экрана.\n- Улучшена плавность интерфейса."
+          tag_name: v${{ env.VERSION }}
+          name: Release v${{ env.VERSION }}
+          body: "Автоматическая сборка версии v${{ env.VERSION }}"
           files: app/build/outputs/apk/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
