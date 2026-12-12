@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.speedtest.tv"
-        minSdk = 21  // Android 5.0
+        minSdk = 21
         targetSdk = 34
         versionCode = 24
         versionName = "0.2.4"
