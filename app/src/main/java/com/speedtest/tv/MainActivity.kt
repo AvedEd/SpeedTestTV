@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -65,7 +66,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.3.9"
+const val CURRENT_VERSION = "0.4.0"
 
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
@@ -252,7 +253,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Добавлена кнопка выбора сервера.\n- Убран лишний текст."
+                changelogRaw = "Что нового в версии $newVersion:\n- Liquid Glass дизайн.\n- Стеклянные кнопки."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -393,6 +394,39 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
     }
 }
 
+// --- КОМПОНЕНТЫ LIQUID GLASS ---
+
+@Composable
+fun LiquidGlassButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isPrimary: Boolean = false
+) {
+    val baseColor = if (isPrimary) Color(0xFF007AFF) else Color.White.copy(alpha = 0.1f)
+    val borderBrush = if (isPrimary) 
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.6f), Color.Transparent)) 
+    else 
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.05f)))
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(baseColor)
+            .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Блик (Glare) сверху кнопки
+        Box(modifier = Modifier.matchParentSize().background(
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.2f), Color.Transparent, Color.Transparent))
+        ))
+        Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+    }
+}
+
 @Composable
 fun NeonSpeedometer(speedMbps: Double, activeThreads: Int, isTv: Boolean, modifier: Modifier = Modifier) {
     var stableMax by remember { mutableStateOf(500.0) }
@@ -426,15 +460,24 @@ fun NeonSpeedometer(speedMbps: Double, activeThreads: Int, isTv: Boolean, modifi
 @Composable
 fun LiquidGlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val bgBrush = remember { Brush.verticalGradient(colors = listOf(Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.02f), Color.Transparent)) }
-    val borderBrush = remember { Brush.linearGradient(colors = listOf(Color.White.copy(alpha = 0.3f), Color.White.copy(alpha = 0.05f), Color.White.copy(alpha = 0.2f))) }
-    Card(modifier = modifier.drawBehind { drawRect(brush = bgBrush, topLeft = Offset.Zero, size = Size(size.width, size.height)) }.border(width = 1.dp, brush = borderBrush, shape = RoundedCornerShape(20.dp)),
-        shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f)), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) { content() }
+    val borderBrush = remember { Brush.linearGradient(colors = listOf(Color.White.copy(alpha = 0.4f), Color.White.copy(alpha = 0.05f), Color.White.copy(alpha = 0.2f))) }
+    
+    Card(
+        modifier = modifier
+            .drawBehind { 
+                drawRect(brush = bgBrush, topLeft = Offset.Zero, size = Size(size.width, size.height)) 
+            }
+            .border(width = 1.dp, brush = borderBrush, shape = RoundedCornerShape(20.dp)),
+        shape = RoundedCornerShape(20.dp), 
+        colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.05f)), 
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) { content() }
 }
 
 @Composable
 fun ServerSelectionDialog(servers: List<TestServer>, selectedServer: String, onServerSelected: (String) -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Card(modifier = Modifier.width(400.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.95f))) {
+        LiquidGlassCard(modifier = Modifier.width(400.dp).padding(16.dp)) {
             Column(modifier = Modifier.padding(24.dp)) {
                 Text("Выбор сервера", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(16.dp))
@@ -444,7 +487,8 @@ fun ServerSelectionDialog(servers: List<TestServer>, selectedServer: String, onS
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color(0xFF007AFF).copy(alpha = 0.2f) else Color.Transparent)
+                            .background(if (isSelected) Color(0xFF007AFF).copy(alpha = 0.3f) else Color.Transparent)
+                            .border(if (isSelected) 1.dp else 0.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                             .clickable { onServerSelected(server.name); onDismiss() }
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -457,9 +501,7 @@ fun ServerSelectionDialog(servers: List<TestServer>, selectedServer: String, onS
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) {
-                    Text("Закрыть", fontSize = 16.sp, color = Color.White)
-                }
+                LiquidGlassButton(text = "Закрыть", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -468,7 +510,7 @@ fun ServerSelectionDialog(servers: List<TestServer>, selectedServer: String, onS
 @Composable
 fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgress: Float, downloadError: String?, onInstall: () -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = { if (!isDownloading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !isDownloading)) {
-        Card(modifier = Modifier.width(600.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.95f))) {
+        LiquidGlassCard(modifier = Modifier.width(600.dp).padding(16.dp)) {
             Column(modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {
                 Text("Доступно обновление!", color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp)); Text("Версия: ${updateInfo.newVersion}", color = Color.White, fontSize = 18.sp)
@@ -478,9 +520,9 @@ fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgres
                 if (downloadError != null) { Spacer(Modifier.height(12.dp)); Text("Ошибка: $downloadError", color = Color(0xFFFF9500), fontSize = 14.sp, fontWeight = FontWeight.Medium) }
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = onDismiss, enabled = !isDownloading, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("Позже", fontSize = 16.sp, color = Color.White) }
+                    LiquidGlassButton(text = "Позже", onClick = onDismiss, enabled = !isDownloading, modifier = Modifier.size(width = 120.dp, height = 48.dp))
                     Spacer(Modifier.width(12.dp))
-                    if (!isDownloading) { Button(onClick = onInstall, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("Обновить", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } } else { CircularProgressIndicator(color = Color(0xFF007AFF), modifier = Modifier.size(48.dp), strokeWidth = 3.dp) }
+                    if (!isDownloading) { LiquidGlassButton(text = "Обновить", onClick = onInstall, isPrimary = true, modifier = Modifier.size(width = 140.dp, height = 48.dp)) } else { CircularProgressIndicator(color = Color(0xFF007AFF), modifier = Modifier.size(48.dp), strokeWidth = 3.dp) }
                 }
             }
         }
@@ -490,12 +532,12 @@ fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgres
 @Composable
 fun NoUpdateDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Card(modifier = Modifier.width(400.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.9f))) {
+        LiquidGlassCard(modifier = Modifier.width(400.dp).padding(16.dp)) {
             Column(modifier = Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Обновлений нет", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(12.dp))
                 Text("У вас последняя версия", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp); Spacer(Modifier.height(24.dp))
                 Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp); Spacer(Modifier.height(20.dp))
-                Button(onClick = onDismiss, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("ОК", fontSize = 16.sp, color = Color.White) }
+                LiquidGlassButton(text = "ОК", onClick = onDismiss, modifier = Modifier.size(width = 120.dp, height = 48.dp))
             }
         }
     }
@@ -554,15 +596,15 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
 
             if (state.isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = { showServerDialog = true }, enabled = !state.isRunning, modifier = Modifier.size(width = 180.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text("СЕРВЕР", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                    LiquidGlassButton(text = if (state.isRunning) "ТЕСТ..." else "СТАРТ", onClick = onStartClick, enabled = !state.isRunning, isPrimary = true, modifier = Modifier.size(width = 160.dp, height = 56.dp))
+                    LiquidGlassButton(text = "СЕРВЕР", onClick = { showServerDialog = true }, enabled = !state.isRunning, modifier = Modifier.size(width = 180.dp, height = 56.dp))
+                    LiquidGlassButton(text = if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp))
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "..." else "СТАРТ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = { showServerDialog = true }, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text("СЕРВЕР", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    LiquidGlassButton(text = if (state.isRunning) "..." else "СТАРТ", onClick = onStartClick, enabled = !state.isRunning, isPrimary = true, modifier = Modifier.weight(1f).height(50.dp))
+                    LiquidGlassButton(text = "СЕРВЕР", onClick = { showServerDialog = true }, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp))
+                    LiquidGlassButton(text = if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.weight(1f).height(50.dp))
                 }
             }
             Spacer(Modifier.height(20.dp))
