@@ -13,8 +13,8 @@ android {
         applicationId = "com.speedtest.tv"
         minSdk = 24
         targetSdk = 34
-        versionCode = 21
-        versionName = "0.2.1"
+        versionCode = 23
+        versionName = "0.2.3"
     }
 
     signingConfigs {
