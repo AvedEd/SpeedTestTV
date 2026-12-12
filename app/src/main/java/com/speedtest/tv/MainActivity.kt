@@ -61,7 +61,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,7 +70,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
 const val CURRENT_VERSION = "0.2.4"
@@ -140,20 +138,11 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
-enum class UpdateErrorType { PERMISSION, NETWORK, HASH, INSTALL, UNKNOWN }
-data class UpdateError(val type: UpdateErrorType, val message: String)
-
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
     val pingMs: Double = 0.0, val jitterMs: Double = 0.0, val packetLoss: Double = 0.0,
     val currentSpeed: Double = 0.0, val activeThreads: Int = 1,
     val serverColo: String = "AUTO", val phase: String = "idle"
-)
-
-data class DiagnosticResult(
-    val dnsTimes: Map<String, Double> = emptyMap(), val avgDns: Double = 0.0,
-    val packetLossDetailed: Double = 0.0, val totalPings: Int = 0, val lostPings: Int = 0,
-    val connectionType: String = "Unknown", val serverColo: String = "Unknown"
 )
 
 class SpeedTestEngine(private val appContext: Context) {
@@ -172,37 +161,6 @@ class SpeedTestEngine(private val appContext: Context) {
         return jitter
     }
 
-    @Suppress("DEPRECATION")
-    private fun detectConnectionType(): String {
-        return try {
-            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val network = cm?.activeNetwork
-                if (network == null) "No connection"
-                else {
-                    val caps = cm.getNetworkCapabilities(network)
-                    if (caps == null) "Unknown"
-                    else when {
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
-                        else -> "Other"
-                    }
-                }
-            } else {
-                val info = cm?.activeNetworkInfo
-                when (info?.type) {
-                    ConnectivityManager.TYPE_WIFI -> "Wi-Fi"
-                    ConnectivityManager.TYPE_ETHERNET -> "Ethernet"
-                    ConnectivityManager.TYPE_MOBILE -> "Cellular"
-                    ConnectivityManager.TYPE_VPN -> "VPN"
-                    else -> if (info?.isConnected == true) "Connected" else "No connection"
-                }
-            }
-        } catch (e: Exception) { "Unknown" }
-    }
-
     suspend fun detectServerColo(): String = withContext(Dispatchers.IO) {
         try {
             client.newCall(Request.Builder().url("https://speed.cloudflare.com/cdn-cgi/trace").build()).execute().use { response ->
@@ -212,32 +170,7 @@ class SpeedTestEngine(private val appContext: Context) {
         } catch (e: Exception) { "UNKNOWN" }
     }
 
-    suspend fun runDiagnostics(onProgress: (Float) -> Unit = {}): DiagnosticResult = withContext(Dispatchers.IO) {
-        val dnsDomains = listOf("speed.cloudflare.com", "google.com", "cloudflare.com")
-        val dnsTimes = mutableMapOf<String, Double>()
-        var totalDns = 0.0; var successCount = 0
-        for ((idx, domain) in dnsDomains.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            try {
-                val lookup = withTimeoutOrNull(3000) { withContext(Dispatchers.IO) { InetAddress.getByName(domain) } }
-                val start = System.nanoTime()
-                if (lookup != null) { val time = (System.nanoTime() - start) / 1_000_000.0; dnsTimes[domain] = time; totalDns += time; successCount++ }
-                else { dnsTimes[domain] = -1.0 }
-            } catch (e: Exception) { dnsTimes[domain] = -1.0 }
-            onProgress((idx + 1) / 6f)
-        }
-        val avgDns = if (successCount > 0) totalDns / successCount else 0.0
-        var lostPings = 0; val totalPings = 20
-        for (i in 0 until totalPings) {
-            currentCoroutineContext().ensureActive()
-            try { client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build()).execute().use { } }
-            catch (e: Exception) { lostPings++ }
-            delay(100); onProgress(0.4f + (i + 1).toFloat() / totalPings * 0.6f)
-        }
-        DiagnosticResult(dnsTimes, avgDns, (lostPings.toDouble() / totalPings) * 100.0, totalPings, lostPings, detectConnectionType(), detectServerColo())
-    }
-
-    fun runFullTest(durationMs: Long = 12_000, serverColo: String = "AUTO") = flow {
+    fun runFullTest(durationMs: Long = 10_000, serverColo: String = "AUTO") = flow {
         emit(SpeedSnapshot(phase = "ping", serverColo = serverColo))
         val pings = mutableListOf<Double>(); var lostPackets = 0; val totalPings = 10
         repeat(totalPings) { idx ->
@@ -363,7 +296,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             val json = JSONObject(response.body?.string() ?: return@withContext null)
             val newVersion = json.optString("tag_name", "").removePrefix("v")
             if (newVersion.isEmpty()) return@withContext null
-            val changelogRaw = json.optString("body", "No description").replace("\\n", "\n").replace("\\\"", "\"")
+            val changelogRaw = json.optString("body", "Нет описания").replace("\\n", "\n").replace("\\\"", "\"")
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
             for (i in 0 until (assets?.length() ?: 0)) {
                 val asset = assets?.optJSONObject(i) ?: continue
@@ -387,74 +320,47 @@ fun calculateSha256(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-@Suppress("DEPRECATION")
-suspend fun downloadAndInstallApk(context: Context, url: String, expectedSize: Long, expectedSha256: String,
-    onProgress: (Float) -> Unit, onError: (UpdateError) -> Unit, onNeedPermission: (File) -> Unit) = withContext(Dispatchers.IO) {
+suspend fun downloadAndInstallApk(context: Context, url: String, onProgress: (Float) -> Unit, onError: (String) -> Unit) = withContext(Dispatchers.IO) {
     try {
         val file = File(context.cacheDir, "SpeedTest_Update.apk")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!context.packageManager.canRequestPackageInstalls()) { onNeedPermission(file); return@withContext }
+        OkHttpClient().newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) { onError("Ошибка сети"); return@withContext }
+            val body = response.body ?: return@withContext
+            val contentLength = body.contentLength()
+            var downloaded = 0L
+            body.byteStream().use { input -> FileOutputStream(file).use { output ->
+                val buf = ByteArray(8192); var n: Int
+                while (input.read(buf).also { n = it } != -1) { output.write(buf, 0, n); downloaded += n; if (contentLength > 0) onProgress((downloaded.toFloat() / contentLength).coerceIn(0f, 1f)) }
+            } }
         }
-        if (!file.exists() || file.length() != expectedSize) {
-            OkHttpClient().newCall(Request.Builder().url(url).build()).execute().use { response ->
-                if (!response.isSuccessful) { onError(UpdateError(UpdateErrorType.NETWORK, "HTTP ${response.code}")); return@withContext }
-                val body = response.body ?: run { onError(UpdateError(UpdateErrorType.NETWORK, "Empty response")); return@withContext }
-                val contentLength = body.contentLength()
-                if (expectedSize > 0 && contentLength > 0 && abs(contentLength - expectedSize).toDouble() / expectedSize > 0.1) {
-                    onError(UpdateError(UpdateErrorType.NETWORK, "Size mismatch")); return@withContext
-                }
-                if (file.exists()) file.delete()
-                var downloaded = 0L
-                body.byteStream().use { input -> FileOutputStream(file).use { output ->
-                    val buf = ByteArray(8192); var n: Int
-                    while (input.read(buf).also { n = it } != -1) { output.write(buf, 0, n); downloaded += n; if (contentLength > 0) onProgress((downloaded.toFloat() / contentLength).coerceIn(0f, 1f)) }
-                } }; onProgress(1f)
+        withContext(Dispatchers.Main) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
             }
-            if (expectedSha256.isNotEmpty()) {
-                val actual = calculateSha256(file)
-                if (actual.lowercase() != expectedSha256.lowercase()) { file.delete(); onError(UpdateError(UpdateErrorType.HASH, "Hash mismatch!")); return@withContext }
-            }
+            context.startActivity(intent)
         }
-        if (!file.exists() || !file.isFile || file.length() == 0L) { onError(UpdateError(UpdateErrorType.UNKNOWN, "APK corrupted")); return@withContext }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        var launched = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try { context.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, "application/vnd.android.package-archive"); flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION }); launched = true } catch (_: Exception) { }
-        } else {
-            try { context.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.fromFile(file), "application/vnd.android.package-archive"); flags = Intent.FLAG_ACTIVITY_NEW_TASK }); launched = true } catch (_: Exception) { }
-        }
-        if (!launched) try { context.startActivity(Intent(Intent.ACTION_INSTALL_PACKAGE).apply { setData(uri); flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION }); launched = true } catch (_: Exception) { }
-        if (!launched) onError(UpdateError(UpdateErrorType.INSTALL, "Install failed"))
-    } catch (e: CancellationException) { throw e }
-    catch (e: Exception) { onError(UpdateError(UpdateErrorType.UNKNOWN, e.message ?: "Unknown error")) }
+    } catch (e: Exception) { onError(e.message ?: "Ошибка") }
 }
 
 data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning: Boolean = false,
     val history: List<SpeedTestEntity> = emptyList(), val updateInfo: UpdateInfo? = null,
     val isCheckingUpdate: Boolean = false, val showNoUpdateDialog: Boolean = false,
     val isDownloading: Boolean = false, val downloadProgress: Float = 0f,
-    val downloadError: UpdateError? = null, val downloadedApkFile: String? = null,
-    val expectedSpeed: Double = 100.0, val serverColo: String = "AUTO",
-    val diagnostics: DiagnosticResult? = null, val isRunningDiagnostics: Boolean = false, val diagnosticProgress: Float = 0f)
+    val downloadError: String? = null, val serverColo: String = "AUTO")
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
     private val appContext = context.applicationContext
     private val dao: SpeedTestDao? by lazy {
-        try { AppDatabase.getInstance(appContext).speedTestDao() }
-        catch (e: Exception) { android.util.Log.e("SpeedTest", "DB init failed", e); null }
+        try { AppDatabase.getInstance(appContext).speedTestDao() } catch (e: Exception) { null }
     }
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
     init {
-        viewModelScope.launch {
-            try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } }
-            catch (e: Exception) { android.util.Log.e("SpeedTest", "History collect failed", e) }
-        }
-        viewModelScope.launch {
-            try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) }
-            catch (_: Exception) { }
-        }
+        viewModelScope.launch { try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } } catch (_: Exception) {} }
+        viewModelScope.launch { try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) } catch (_: Exception) {} }
     }
     fun startTest() {
         if (_state.value.isRunning) return
@@ -464,67 +370,30 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
                 engine.runFullTest(serverColo = _state.value.serverColo).collect { snap ->
                     _state.value = _state.value.copy(snapshot = snap)
                     if (snap.phase == "done") withContext(Dispatchers.IO) {
-                        try { dao?.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs, packetLoss = snap.packetLoss, activeThreads = snap.activeThreads, serverColo = snap.serverColo, expectedSpeedAtTest = _state.value.expectedSpeed)) }
-                        catch (e: Exception) { android.util.Log.e("SpeedTest", "Insert failed", e) }
+                        try { dao?.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs, packetLoss = snap.packetLoss, activeThreads = snap.activeThreads, serverColo = snap.serverColo)) } catch (_: Exception) {}
                     }
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { _state.value = _state.value.copy(snapshot = _state.value.snapshot.copy(phase = "error")) }
+            } catch (e: Exception) { _state.value = _state.value.copy(snapshot = _state.value.snapshot.copy(phase = "error")) }
             finally { _state.value = _state.value.copy(isRunning = false) }
         }
     }
-    fun runDiagnostics() {
-        if (_state.value.isRunningDiagnostics) return
-        _state.value = _state.value.copy(isRunningDiagnostics = true, diagnostics = null, diagnosticProgress = 0f)
-        viewModelScope.launch {
-            try { val result = engine.runDiagnostics { progress -> _state.value = _state.value.copy(diagnosticProgress = progress) }; _state.value = _state.value.copy(diagnostics = result, isRunningDiagnostics = false, serverColo = result.serverColo) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { _state.value = _state.value.copy(isRunningDiagnostics = false) }
-        }
-    }
-    fun setExpectedSpeed(speed: Double) { _state.value = _state.value.copy(expectedSpeed = speed.coerceIn(1.0, 10000.0)) }
-    fun clearHistory() { viewModelScope.launch { try { dao?.clear() } catch (e: Exception) { android.util.Log.e("SpeedTest", "Clear failed", e) } } }
-    fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null, isDownloading = false, downloadProgress = 0f, downloadError = null, downloadedApkFile = null) }
+    fun clearHistory() { viewModelScope.launch { try { dao?.clear() } catch (_: Exception) {} } }
+    fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null, isDownloading = false, downloadProgress = 0f, downloadError = null) }
     fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
-    fun retryInstallAfterPermission() {
-        val path = _state.value.downloadedApkFile ?: return; val file = File(path)
-        if (file.exists() && file.isFile && file.length() > 0) viewModelScope.launch { installApkFromFile(file) }
-        else _state.value = _state.value.copy(downloadError = UpdateError(UpdateErrorType.UNKNOWN, "APK not found"))
-    }
     fun installUpdate() {
-        val update = _state.value.updateInfo ?: return; val savedPath = _state.value.downloadedApkFile
-        if (savedPath != null) { val file = File(savedPath); if (file.exists() && file.isFile) { viewModelScope.launch { installApkFromFile(file) }; return } }
+        val update = _state.value.updateInfo ?: return
         _state.value = _state.value.copy(isDownloading = true, downloadProgress = 0f, downloadError = null)
-        viewModelScope.launch { downloadAndInstallApk(context = appContext, url = update.downloadUrl, expectedSize = update.expectedSize, expectedSha256 = update.expectedSha256,
-            onProgress = { p -> _state.value = _state.value.copy(downloadProgress = p) },
-            onError = { err -> _state.value = _state.value.copy(isDownloading = false, downloadError = err) },
-            onNeedPermission = { file -> _state.value = _state.value.copy(isDownloading = false, downloadError = UpdateError(UpdateErrorType.PERMISSION, "Permission required"), downloadedApkFile = file.absolutePath) }) }
-    }
-    private suspend fun installApkFromFile(file: File) = withContext(Dispatchers.Main) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) { _state.value = _state.value.copy(downloadError = UpdateError(UpdateErrorType.PERMISSION, "Permission required")); return@withContext }
-        try { val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file); appContext.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, "application/vnd.android.package-archive"); flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION }) }
-        catch (e: Exception) { _state.value = _state.value.copy(downloadError = UpdateError(UpdateErrorType.INSTALL, "Install error")) }
-    }
-    fun openInstallSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) try { appContext.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${appContext.packageName}")).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }) } catch (e: Exception) { _state.value = _state.value.copy(downloadError = UpdateError(UpdateErrorType.UNKNOWN, "Settings unavailable")) }
+        viewModelScope.launch {
+            downloadAndInstallApk(appContext, update.downloadUrl,
+                onProgress = { p -> _state.value = _state.value.copy(downloadProgress = p) },
+                onError = { err -> _state.value = _state.value.copy(isDownloading = false, downloadError = err) }
+            )
+        }
     }
     fun checkForUpdates() {
         if (_state.value.isCheckingUpdate) return
-        _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null, showNoUpdateDialog = false, downloadError = null, isDownloading = false, downloadProgress = 0f)
+        _state.value = _state.value.copy(isCheckingUpdate = true, updateInfo = null, showNoUpdateDialog = false, downloadError = null, isDownloading = false)
         viewModelScope.launch { val update = checkForUpdate(); if (update != null) _state.value = _state.value.copy(updateInfo = update, isCheckingUpdate = false) else _state.value = _state.value.copy(showNoUpdateDialog = true, isCheckingUpdate = false) }
-    }
-    fun shareReport(): String {
-        val s = _state.value.snapshot; val e = _state.value.expectedSpeed; val percent = if (e > 0) (s.downloadMbps / e * 100).toInt().coerceIn(0, 999) else 0
-        return """Speed Test Report v$CURRENT_VERSION
-================================
-Server: ${s.serverColo}
-Download: ${String.format(Locale.US, "%.1f", s.downloadMbps)} Mbps ($percent% of ${e.toInt()} Mbps)
-Upload: ${String.format(Locale.US, "%.1f", s.uploadMbps)} Mbps
-Ping: ${String.format(Locale.US, "%.0f", s.pingMs)} ms
-Jitter: ${String.format(Locale.US, "%.1f", s.jitterMs)} ms
-Packet Loss: ${String.format(Locale.US, "%.1f", s.packetLoss)}%
-Threads: ${s.activeThreads}
-================================""".trimIndent()
     }
 }
 
@@ -550,7 +419,7 @@ fun NeonSpeedometer(speedMbps: Double, activeThreads: Int, modifier: Modifier = 
             Text("Mbps", color = Color.White.copy(alpha = 0.6f), fontSize = 22.sp, fontWeight = FontWeight.Light)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.Center) { repeat(activeThreads) { Box(modifier = Modifier.size(8.dp).padding(2.dp).background(color, RoundedCornerShape(2.dp))) } }
-            Text("$activeThreads threads", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+            Text("$activeThreads потоков", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
         }
     }
 }
@@ -564,22 +433,21 @@ fun LiquidGlassCard(modifier: Modifier = Modifier, content: @Composable () -> Un
 }
 
 @Composable
-fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgress: Float, downloadError: UpdateError?, onInstall: () -> Unit, onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
-    Dialog(onDismissRequest = { if (!isDownloading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !isDownloading, dismissOnClickOutside = !isDownloading)) {
+fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgress: Float, downloadError: String?, onInstall: () -> Unit, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = { if (!isDownloading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !isDownloading)) {
         Card(modifier = Modifier.width(600.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.95f))) {
             Column(modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {
-                Text("Update Available", color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp)); Text("Version: ${updateInfo.newVersion}", color = Color.White, fontSize = 18.sp)
-                if (updateInfo.expectedSha256.isNotEmpty()) { Spacer(Modifier.height(4.dp)); Text("SHA-256: ${updateInfo.expectedSha256.take(16)}...", color = Color(0xFF34C759), fontSize = 12.sp) }
-                Spacer(Modifier.height(12.dp)); Text("Changelog:", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp))
+                Text("Доступно обновление!", color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp)); Text("Версия: ${updateInfo.newVersion}", color = Color.White, fontSize = 18.sp)
+                Spacer(Modifier.height(12.dp)); Text("Что нового:", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp))
                 Text(updateInfo.changelog, color = Color.White.copy(alpha = 0.9f), fontSize = 16.sp, lineHeight = 22.sp)
-                if (isDownloading) { Spacer(Modifier.height(16.dp)); Text("Downloading... ${String.format(Locale.US, "%.0f", downloadProgress * 100)}%", color = Color(0xFF007AFF), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(4.dp)); LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)), color = Color(0xFF007AFF), trackColor = Color.White.copy(alpha = 0.1f)) }
-                if (downloadError != null) { Spacer(Modifier.height(12.dp)); val msg = when (downloadError.type) { UpdateErrorType.PERMISSION -> "Permission required"; UpdateErrorType.NETWORK -> "Network error"; UpdateErrorType.HASH -> "Hash mismatch!"; UpdateErrorType.INSTALL -> "Install failed"; UpdateErrorType.UNKNOWN -> downloadError.message }; Text("Warning: $msg", color = Color(0xFFFF9500), fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                if (isDownloading) { Spacer(Modifier.height(16.dp)); Text("Скачивание... ${String.format(Locale.US, "%.0f", downloadProgress * 100)}%", color = Color(0xFF007AFF), fontSize = 16.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(4.dp)); LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)), color = Color(0xFF007AFF), trackColor = Color.White.copy(alpha = 0.1f)) }
+                if (downloadError != null) { Spacer(Modifier.height(12.dp)); Text("Ошибка: $downloadError", color = Color(0xFFFF9500), fontSize = 14.sp, fontWeight = FontWeight.Medium) }
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Button(onClick = onDismiss, enabled = !isDownloading, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("Later", fontSize = 16.sp, color = Color.White) }
+                    Button(onClick = onDismiss, enabled = !isDownloading, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("Позже", fontSize = 16.sp, color = Color.White) }
                     Spacer(Modifier.width(12.dp))
-                    when { downloadError?.type == UpdateErrorType.PERMISSION -> { Button(onClick = onOpenSettings, modifier = Modifier.size(width = 160.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9500))) { Text("Settings", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.Black) } }; !isDownloading -> { Button(onClick = onInstall, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("Update", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } }; else -> { CircularProgressIndicator(color = Color(0xFF007AFF), modifier = Modifier.size(48.dp), strokeWidth = 3.dp) } }
+                    if (!isDownloading) { Button(onClick = onInstall, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("Обновить", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } } else { CircularProgressIndicator(color = Color(0xFF007AFF), modifier = Modifier.size(48.dp), strokeWidth = 3.dp) }
                 }
             }
         }
@@ -591,77 +459,43 @@ fun NoUpdateDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Card(modifier = Modifier.width(400.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.9f))) {
             Column(modifier = Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("No Updates", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(12.dp))
-                Text("Latest version installed", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp); Spacer(Modifier.height(24.dp))
+                Text("Обновлений нет", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(12.dp))
+                Text("У вас последняя версия", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp); Spacer(Modifier.height(24.dp))
                 Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.5f), fontSize = 16.sp); Spacer(Modifier.height(20.dp))
-                Button(onClick = onDismiss, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("OK", fontSize = 16.sp, color = Color.White) }
+                Button(onClick = onDismiss, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("ОК", fontSize = 16.sp, color = Color.White) }
             }
         }
     }
 }
 
 @Composable
-fun DiagnosticScreen(diagnostics: DiagnosticResult?, isRunning: Boolean, progress: Float, onRun: () -> Unit, onBack: () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(40.dp)) {
-        Column {
-            Text("DIAGNOSTICS", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White); Spacer(Modifier.height(20.dp))
-            if (isRunning) { Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("Running...", color = Color(0xFF007AFF), fontSize = 20.sp); Spacer(Modifier.height(12.dp)); Text("${String.format(Locale.US, "%.0f", progress * 100)}%", color = Color.White.copy(alpha = 0.7f), fontSize = 18.sp); Spacer(Modifier.height(12.dp)); LinearProgressIndicator(progress = { progress }, modifier = Modifier.width(250.dp).height(6.dp), color = Color(0xFF007AFF), trackColor = Color.White.copy(alpha = 0.1f)) } } }
-            else if (diagnostics == null) { Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("Click to start", color = Color.White.copy(alpha = 0.6f), fontSize = 20.sp); Spacer(Modifier.height(20.dp)); Button(onClick = onRun, modifier = Modifier.size(width = 240.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("START DIAGNOSTICS", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } } } }
-            else { LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item { LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(16.dp)) { Text("Cloudflare Server", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp); Spacer(Modifier.height(6.dp)); Text(diagnostics.serverColo, color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold) } } }
-                item { LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(16.dp)) { Text("DNS Resolve (avg)", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp); Spacer(Modifier.height(6.dp)); Text("${String.format(Locale.US, "%.0f", diagnostics.avgDns)} ms", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(8.dp)); diagnostics.dnsTimes.forEach { (domain, time) -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(domain, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp); Text(if (time < 0) "Error" else "${String.format(Locale.US, "%.0f", time)} ms", color = if (time < 0) Color(0xFFFF3B30) else Color.White, fontSize = 12.sp) } } } } }
-                item { LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(16.dp)) { Text("Packet Loss (20 pings)", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp); Spacer(Modifier.height(6.dp)); Text("${String.format(Locale.US, "%.1f", diagnostics.packetLossDetailed)}%", color = if (diagnostics.packetLossDetailed > 5) Color(0xFFFF3B30) else Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(6.dp)); Text("Lost: ${diagnostics.lostPings} of ${diagnostics.totalPings}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp) } } }
-                item { LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Column(modifier = Modifier.padding(16.dp)) { Text("Connection Type", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp); Spacer(Modifier.height(6.dp)); Text(diagnostics.connectionType, color = Color(0xFF5856D6), fontSize = 24.sp, fontWeight = FontWeight.Bold) } } }
-            } }
-            Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onBack, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("BACK", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }
-                if (diagnostics != null && !isRunning) { Button(onClick = onRun, modifier = Modifier.size(width = 180.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("RETRY", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } }
-            }
-        }
-    }
-}
-
-@Composable
-fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onDiagnosticClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onRetryInstall: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit, onOpenSettings: () -> Unit, onShareReport: () -> Unit, onExpectedSpeedChange: (Double) -> Unit) {
+fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(40.dp)) {
         Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("SPEED TEST", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Row(verticalAlignment = Alignment.CenterVertically) { Text("Server: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = 12.sp); Spacer(Modifier.width(10.dp)); Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp) }
+                Text("ТЕСТ СКОРОСТИ", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Сервер: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = 12.sp); Spacer(Modifier.width(10.dp)); Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = 14.sp) }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(20.dp))
             if (state.snapshot.phase == "done") {
-                val percent = if (state.expectedSpeed > 0) (state.snapshot.downloadMbps / state.expectedSpeed * 100).toInt().coerceIn(0, 999) else 0
-                val percentColor = when { percent >= 90 -> Color(0xFF34C759); percent >= 50 -> Color(0xFFFF9500); else -> Color(0xFFFF3B30) }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LiquidGlassCard(modifier = Modifier.size(width = 200.dp, height = 90.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("DOWNLOAD", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 24.sp, fontWeight = FontWeight.Bold); Text("$percent% of plan", color = percentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
-                    LiquidGlassCard(modifier = Modifier.size(width = 200.dp, height = 90.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("UPLOAD", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold) } }
+                    LiquidGlassCard(modifier = Modifier.size(width = 220.dp, height = 100.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 28.sp, fontWeight = FontWeight.Bold) } }
+                    LiquidGlassCard(modifier = Modifier.size(width = 220.dp, height = 100.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ОТДАЧА", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 28.sp, fontWeight = FontWeight.Bold) } }
                 }
             } else {
-                val statusText = when (state.snapshot.phase) { "ping" -> "Ping: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} ms"; "ping_done" -> "Ping OK: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} ms | Loss: ${String.format(Locale.US, "%.1f", state.snapshot.packetLoss)}%"; "download" -> "Download: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps (threads: ${state.snapshot.activeThreads})"; "upload" -> "Upload: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps (threads: ${state.snapshot.activeThreads})"; "error" -> "Test failed. Try again."; else -> "Press START" }
-                Text(statusText, color = Color.White.copy(alpha = 0.85f), fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                val statusText = when (state.snapshot.phase) { "ping" -> "Пинг: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} мс"; "ping_done" -> "Пинг: ${String.format(Locale.US, "%.0f", state.snapshot.pingMs)} мс | Потери: ${String.format(Locale.US, "%.1f", state.snapshot.packetLoss)}%"; "download" -> "Загрузка: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps (потоков: ${state.snapshot.activeThreads})"; "upload" -> "Отдача: ${String.format(Locale.US, "%.1f", state.snapshot.currentSpeed)} Mbps (потоков: ${state.snapshot.activeThreads})"; "error" -> "Ошибка теста. Попробуйте снова."; else -> "Нажмите СТАРТ" }
+                Text(statusText, color = Color.White.copy(alpha = 0.85f), fontSize = 22.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.height(20.dp))
             NeonSpeedometer(speedMbps = state.snapshot.currentSpeed, activeThreads = state.snapshot.activeThreads)
-            Spacer(Modifier.height(20.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Plan:", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp)
-                Button(onClick = { onExpectedSpeedChange(state.expectedSpeed - 10) }, modifier = Modifier.size(36.dp), shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("-", fontSize = 18.sp, color = Color.White) }
-                Text("${state.expectedSpeed.toInt()} Mbps", color = Color(0xFFFF9500), fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Button(onClick = { onExpectedSpeedChange(state.expectedSpeed + 10) }, modifier = Modifier.size(36.dp), shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) { Text("+", fontSize = 18.sp, color = Color.White) }
+            Spacer(Modifier.height(30.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                Button(onClick = onAnalyticsClick, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("ИСТОРИЯ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
             }
-            Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "TEST..." else "START", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                Button(onClick = onAnalyticsClick, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("HISTORY", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                Button(onClick = onDiagnosticClick, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34C759), contentColor = Color.White)) { Text("DIAGNOST", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 120.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "UPDATE", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-            }
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = onShareReport, modifier = Modifier.size(width = 180.dp, height = 40.dp), shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6).copy(alpha = 0.5f), contentColor = Color.White)) { Text("Share Report", fontSize = 12.sp) }
         }
-        if (state.updateInfo != null) UpdateDialog(updateInfo = state.updateInfo!!, isDownloading = state.isDownloading, downloadProgress = state.downloadProgress, downloadError = state.downloadError, onInstall = { if (state.downloadedApkFile != null) onRetryInstall() else onInstallUpdate() }, onDismiss = onDismissUpdate, onOpenSettings = onOpenSettings)
+        if (state.updateInfo != null) UpdateDialog(updateInfo = state.updateInfo!!, isDownloading = state.isDownloading, downloadProgress = state.downloadProgress, downloadError = state.downloadError, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
         if (state.showNoUpdateDialog) NoUpdateDialog(onDismiss = onDismissNoUpdate)
     }
 }
@@ -671,11 +505,11 @@ fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear:
     val dateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
     Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(40.dp)) {
         Column {
-            Text("TEST HISTORY", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White); Spacer(Modifier.height(20.dp))
-            if (history.isEmpty()) { Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) { Text("No history", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp) } }
-            else { LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(history, key = { it.id }) { test -> LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(dateFormat.format(Date(test.timestamp)), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp); Spacer(Modifier.height(4.dp)); Text("↓ ${String.format(Locale.US, "%.1f", test.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 20.sp, fontWeight = FontWeight.Bold); Text("↑ ${String.format(Locale.US, "%.1f", test.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 14.sp); Text("Server: ${test.serverColo}", color = Color(0xFF5856D6), fontSize = 10.sp) }; Column(horizontalAlignment = Alignment.End) { Text("Ping: ${String.format(Locale.US, "%.0f", test.pingMs)} ms", color = Color(0xFFFF9500), fontSize = 14.sp); Text("Jitter: ${String.format(Locale.US, "%.1f", test.jitterMs)} ms", color = Color(0xFFFF2D55), fontSize = 12.sp); Text("Loss: ${String.format(Locale.US, "%.1f", test.packetLoss)}%", color = Color(0xFFFF3B30), fontSize = 12.sp) } } } } } }
+            Text("ИСТОРИЯ", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White); Spacer(Modifier.height(20.dp))
+            if (history.isEmpty()) { Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) { Text("История пуста", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp) } }
+            else { LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(history, key = { it.id }) { test -> LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(dateFormat.format(Date(test.timestamp)), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp); Spacer(Modifier.height(4.dp)); Text("↓ ${String.format(Locale.US, "%.1f", test.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 20.sp, fontWeight = FontWeight.Bold); Text("↑ ${String.format(Locale.US, "%.1f", test.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 14.sp); Text("Сервер: ${test.serverColo}", color = Color(0xFF5856D6), fontSize = 10.sp) }; Column(horizontalAlignment = Alignment.End) { Text("Пинг: ${String.format(Locale.US, "%.0f", test.pingMs)} мс", color = Color(0xFFFF9500), fontSize = 14.sp); Text("Джиттер: ${String.format(Locale.US, "%.1f", test.jitterMs)} мс", color = Color(0xFFFF2D55), fontSize = 12.sp); Text("Потери: ${String.format(Locale.US, "%.1f", test.packetLoss)}%", color = Color(0xFFFF3B30), fontSize = 12.sp) } } } } } }
             Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Button(onClick = onBack, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("BACK", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }; Button(onClick = onClear, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF2D55))) { Text("CLEAR", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Button(onClick = onBack, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("НАЗАД", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }; Button(onClick = onClear, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF2D55))) { Text("ОЧИСТИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } }
         }
     }
 }
@@ -693,9 +527,8 @@ class MainActivity : ComponentActivity() {
             val navController = rememberNavController()
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF007AFF), background = Color(0xFF0A0A0F), surface = Color(0xFF1C1C1E), onBackground = Color.White, onSurface = Color.White)) {
                 NavHost(navController, startDestination = "home") {
-                    composable("home") { HomeScreen(state = state, onStartClick = viewModel::startTest, onAnalyticsClick = { navController.navigate("analytics") }, onDiagnosticClick = { navController.navigate("diagnostic") }, onCheckUpdateClick = { viewModel.checkForUpdates() }, onInstallUpdate = viewModel::installUpdate, onRetryInstall = viewModel::retryInstallAfterPermission, onDismissUpdate = viewModel::dismissUpdate, onDismissNoUpdate = viewModel::dismissNoUpdate, onOpenSettings = viewModel::openInstallSettings, onShareReport = { val report = viewModel.shareReport(); context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, report) }, "Share Report")) }, onExpectedSpeedChange = viewModel::setExpectedSpeed) }
+                    composable("home") { HomeScreen(state = state, onStartClick = viewModel::startTest, onAnalyticsClick = { navController.navigate("analytics") }, onCheckUpdateClick = { viewModel.checkForUpdates() }, onInstallUpdate = viewModel::installUpdate, onDismissUpdate = viewModel::dismissUpdate, onDismissNoUpdate = viewModel::dismissNoUpdate) }
                     composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
-                    composable("diagnostic") { DiagnosticScreen(state.diagnostics, state.isRunningDiagnostics, state.diagnosticProgress, { viewModel.runDiagnostics() }, { navController.popBackStack() }) }
                 }
             }
         }
