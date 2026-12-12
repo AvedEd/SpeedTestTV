@@ -72,7 +72,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.2.4"
+const val CURRENT_VERSION = "0.2.5" // Подняли версию для обновлений
 
 @Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
 data class SpeedTestEntity(
@@ -312,12 +312,6 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             if (compareVersions(newVersion, CURRENT_VERSION) > 0) UpdateInfo(true, newVersion, changelogRaw, downloadUrl, expectedSize, expectedSha256) else null
         }
     } catch (e: Exception) { null }
-}
-
-fun calculateSha256(file: File): String {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
-    file.inputStream().use { input -> val buffer = ByteArray(8192); var read: Int; while (input.read(buffer).also { read = it } != -1) digest.update(buffer, 0, read) }
-    return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
 suspend fun downloadAndInstallApk(context: Context, url: String, onProgress: (Float) -> Unit, onError: (String) -> Unit) = withContext(Dispatchers.IO) {
