@@ -53,9 +53,9 @@ jobs:
         uses: softprops/action-gh-release@v1
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
-          tag_name: v0.2.8
-          name: Release v0.2.8
-          body: "Обновление v0.2.8\n- Адаптивный интерфейс для телефонов и ТВ.\n- Оптимизация под Android 6.0+.\n- Улучшена стабильность."
+          tag_name: v0.2.9
+          name: Release v0.2.9
+          body: "Обновление v0.2.9\n- Устранены зависания при переходе между этапами.\n- Кнопки больше не уходят за пределы экрана.\n- Улучшена плавность интерфейса."
           files: app/build/outputs/apk/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
