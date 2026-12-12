@@ -53,9 +53,9 @@ jobs:
         uses: softprops/action-gh-release@v1
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         with:
-          tag_name: v0.2.6
-          name: Release v0.2.6
-          body: "Обновление v0.2.6\n- Новая красивая иконка и баннер для Android TV.\n- Добавлено отображение IP-адреса и типа подключения (Wi-Fi/Ethernet).\n- Улучшена стабильность работы.\n- Исправлены мелкие ошибки интерфейса."
+          tag_name: v0.2.8
+          name: Release v0.2.8
+          body: "Обновление v0.2.8\n- Адаптивный интерфейс для телефонов и ТВ.\n- Оптимизация под Android 6.0+.\n- Улучшена стабильность."
           files: app/build/outputs/apk/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
