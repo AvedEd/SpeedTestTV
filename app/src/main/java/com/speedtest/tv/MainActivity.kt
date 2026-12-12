@@ -15,8 +15,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,7 +28,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,12 +38,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.room.*
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,8 +55,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -75,71 +64,7 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.3.2"
-
-@Entity(tableName = "speed_tests", indices = [Index(value = ["timestamp"])])
-data class SpeedTestEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val timestamp: Long,
-    val downloadMbps: Double,
-    val uploadMbps: Double,
-    val pingMs: Double,
-    val jitterMs: Double,
-    val packetLoss: Double = 0.0,
-    val activeThreads: Int = 1,
-    val serverColo: String = "AUTO",
-    val expectedSpeedAtTest: Double = 100.0
-)
-
-@Dao
-interface SpeedTestDao {
-    @Insert suspend fun insert(test: SpeedTestEntity)
-    @Query("SELECT * FROM speed_tests ORDER BY timestamp DESC LIMIT 50")
-    fun getAll(): kotlinx.coroutines.flow.Flow<List<SpeedTestEntity>>
-    @Query("DELETE FROM speed_tests") suspend fun clear()
-}
-
-@Database(entities = [SpeedTestEntity::class], version = 4, exportSchema = false)
-abstract class AppDatabase : RoomDatabase() {
-    abstract fun speedTestDao(): SpeedTestDao
-    companion object {
-        @Volatile private var INSTANCE: AppDatabase? = null
-        val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                val cursor = db.query("PRAGMA table_info(speed_tests)")
-                val columns = mutableSetOf<String>()
-                cursor.use { while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name"))) }
-                if ("packetLoss" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN packetLoss REAL NOT NULL DEFAULT 0.0")
-                if ("activeThreads" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN activeThreads INTEGER NOT NULL DEFAULT 1")
-            }
-        }
-        val MIGRATION_2_3 = object : Migration(2, 3) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                val cursor = db.query("PRAGMA table_info(speed_tests)")
-                val columns = mutableSetOf<String>()
-                cursor.use { while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name"))) }
-                if ("serverColo" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN serverColo TEXT NOT NULL DEFAULT 'AUTO'")
-            }
-        }
-        val MIGRATION_3_4 = object : Migration(3, 4) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                val cursor = db.query("PRAGMA table_info(speed_tests)")
-                val columns = mutableSetOf<String>()
-                cursor.use { while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name"))) }
-                if ("expectedSpeedAtTest" !in columns) db.execSQL("ALTER TABLE speed_tests ADD COLUMN expectedSpeedAtTest REAL NOT NULL DEFAULT 100.0")
-            }
-        }
-        fun getInstance(context: Context): AppDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext, AppDatabase::class.java, "speed_db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration()
-                    .build().also { INSTANCE = it }
-            }
-        }
-    }
-}
+const val CURRENT_VERSION = "0.3.3"
 
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
@@ -176,7 +101,6 @@ class SpeedTestEngine(private val appContext: Context) {
     fun runFullTest(durationMs: Long = 10_000, serverColo: String = "AUTO") = flow {
         emit(SpeedSnapshot(phase = "ping", serverColo = serverColo))
         
-        // Основной пинг (Cloudflare)
         val pings = mutableListOf<Double>(); var lostPackets = 0; val totalPings = 10
         repeat(totalPings) { idx ->
             currentCoroutineContext().ensureActive()
@@ -241,7 +165,7 @@ class SpeedTestEngine(private val appContext: Context) {
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter,
             packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done"))
 
-        delay(500) // Пауза для плавности
+        delay(500)
         emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
         val totalUp = AtomicLong(0L); val startUp = System.currentTimeMillis()
         val payloadSize = if (downSpeed > 100) 256 * 1024 else 64 * 1024; val payload = ByteArray(payloadSize)
@@ -307,7 +231,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Убраны зависающие пинги.\n- Плавные анимации."
+                changelogRaw = "Что нового в версии $newVersion:\n- Умный вердикт.\n- Убрана история."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -352,19 +276,15 @@ suspend fun downloadAndInstallApk(context: Context, url: String, onProgress: (Fl
 }
 
 data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning: Boolean = false,
-    val history: List<SpeedTestEntity> = emptyList(), val updateInfo: UpdateInfo? = null,
-    val isCheckingUpdate: Boolean = false, val showNoUpdateDialog: Boolean = false,
-    val isDownloading: Boolean = false, val downloadProgress: Float = 0f,
-    val downloadError: String? = null, val serverColo: String = "AUTO",
-    val ipAddress: String = "Получение...", val connectionType: String = "Определение...",
-    val isTv: Boolean = false)
+    val updateInfo: UpdateInfo? = null, val isCheckingUpdate: Boolean = false, 
+    val showNoUpdateDialog: Boolean = false, val isDownloading: Boolean = false, 
+    val downloadProgress: Float = 0f, val downloadError: String? = null, 
+    val serverColo: String = "AUTO", val ipAddress: String = "Получение...", 
+    val connectionType: String = "Определение...", val isTv: Boolean = false)
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
     private val appContext = context.applicationContext
-    private val dao: SpeedTestDao? by lazy {
-        try { AppDatabase.getInstance(appContext).speedTestDao() } catch (e: Exception) { null }
-    }
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
     
@@ -373,7 +293,6 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
         val isTv = uiModeManager?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
         _state.value = _state.value.copy(isTv = isTv)
 
-        viewModelScope.launch { try { dao?.getAll()?.collect { _state.value = _state.value.copy(history = it) } } catch (_: Exception) {} }
         viewModelScope.launch { try { val colo = engine.detectServerColo(); _state.value = _state.value.copy(serverColo = colo) } catch (_: Exception) {} }
         
         viewModelScope.launch(Dispatchers.IO) {
@@ -421,16 +340,12 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
             try {
                 engine.runFullTest(serverColo = _state.value.serverColo).collect { snap ->
                     _state.value = _state.value.copy(snapshot = snap)
-                    if (snap.phase == "done") withContext(Dispatchers.IO) {
-                        try { dao?.insert(SpeedTestEntity(timestamp = System.currentTimeMillis(), downloadMbps = snap.downloadMbps, uploadMbps = snap.uploadMbps, pingMs = snap.pingMs, jitterMs = snap.jitterMs, packetLoss = snap.packetLoss, activeThreads = snap.activeThreads, serverColo = snap.serverColo)) } catch (_: Exception) {}
-                    }
                 }
             } catch (e: Exception) { _state.value = _state.value.copy(snapshot = _state.value.snapshot.copy(phase = "error")) }
             finally { _state.value = _state.value.copy(isRunning = false) }
         }
     }
     
-    fun clearHistory() { viewModelScope.launch { try { dao?.clear() } catch (_: Exception) {} } }
     fun dismissUpdate() { _state.value = _state.value.copy(updateInfo = null, isDownloading = false, downloadProgress = 0f, downloadError = null) }
     fun dismissNoUpdate() { _state.value = _state.value.copy(showNoUpdateDialog = false) }
     
@@ -527,7 +442,7 @@ fun NoUpdateDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
+fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f)))) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (state.isTv) 30.dp else 16.dp),
@@ -547,9 +462,25 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
 
             Crossfade(targetState = state.snapshot.phase, label = "content_anim") { phase ->
                 if (phase == "done") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 200.dp else 150.dp, height = if (state.isTv) 90.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = if (state.isTv) 24.sp else 20.sp, fontWeight = FontWeight.Bold) } }
-                        LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 200.dp else 150.dp, height = if (state.isTv) 90.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ОТДАЧА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = if (state.isTv) 24.sp else 20.sp, fontWeight = FontWeight.Bold) } }
+                    // Результаты теста (теперь с вердиктом)
+                    val verdict = when {
+                        state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> "Отлично для 4K и игр"
+                        state.snapshot.downloadMbps >= 20 -> "Хорошо для Full HD видео"
+                        else -> "Может тормозить видео"
+                    }
+                    val verdictColor = when {
+                        state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> Color(0xFF34C759) // Зеленый
+                        state.snapshot.downloadMbps >= 20 -> Color(0xFFFF9500) // Оранжевый
+                        else -> Color(0xFFFF3B30) // Красный
+                    }
+                    
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 200.dp else 150.dp, height = if (state.isTv) 90.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = if (state.isTv) 24.sp else 20.sp, fontWeight = FontWeight.Bold) } }
+                            LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 200.dp else 150.dp, height = if (state.isTv) 90.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ОТДАЧА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = if (state.isTv) 24.sp else 20.sp, fontWeight = FontWeight.Bold) } }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(verdict, color = verdictColor, fontSize = if (state.isTv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 } else {
                     val statusText = when (phase) { 
@@ -568,17 +499,15 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
             Spacer(Modifier.height(if (state.isTv) 15.dp else 10.dp))
             NeonSpeedometer(speedMbps = state.snapshot.currentSpeed, activeThreads = state.snapshot.activeThreads, isTv = state.isTv)
             Spacer(Modifier.height(if (state.isTv) 20.dp else 15.dp))
-            
+
             if (state.isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = onAnalyticsClick, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("ИСТОРИЯ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                     Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "..." else "СТАРТ", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = onAnalyticsClick, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White)) { Text("ИСТОРИЯ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 }
             }
@@ -586,20 +515,6 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onAnalyticsClick: () ->
         }
         if (state.updateInfo != null) UpdateDialog(updateInfo = state.updateInfo!!, isDownloading = state.isDownloading, downloadProgress = state.downloadProgress, downloadError = state.downloadError, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
         if (state.showNoUpdateDialog) NoUpdateDialog(onDismiss = onDismissNoUpdate)
-    }
-}
-
-@Composable
-fun AnalyticsScreen(history: List<SpeedTestEntity>, onBack: () -> Unit, onClear: () -> Unit) {
-    val dateFormat = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
-    Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f))).padding(if (LocalConfiguration.current.screenWidthDp > 600) 40.dp else 16.dp)) {
-        Column {
-            Text("ИСТОРИЯ", fontSize = if (LocalConfiguration.current.screenWidthDp > 600) 32.sp else 24.sp, fontWeight = FontWeight.Bold, color = Color.White); Spacer(Modifier.height(20.dp))
-            if (history.isEmpty()) { Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) { Text("История пуста", color = Color.White.copy(alpha = 0.5f), fontSize = 18.sp) } }
-            else { LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { items(history, key = { it.id }) { test -> LiquidGlassCard(modifier = Modifier.fillMaxWidth()) { Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(dateFormat.format(Date(test.timestamp)), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp); Spacer(Modifier.height(4.dp)); Text("↓ ${String.format(Locale.US, "%.1f", test.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = 20.sp, fontWeight = FontWeight.Bold); Text("↑ ${String.format(Locale.US, "%.1f", test.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = 14.sp) }; Column(horizontalAlignment = Alignment.End) { Text("Пинг: ${String.format(Locale.US, "%.0f", test.pingMs)} мс", color = Color(0xFFFF9500), fontSize = 14.sp); Text("Джиттер: ${String.format(Locale.US, "%.1f", test.jitterMs)} мс", color = Color(0xFFFF2D55), fontSize = 12.sp); Text("Потери: ${String.format(Locale.US, "%.1f", test.packetLoss)}%", color = Color(0xFFFF3B30), fontSize = 12.sp) } } } } } }
-            Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Button(onClick = onBack, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF007AFF))) { Text("НАЗАД", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) }; Button(onClick = onClear, modifier = Modifier.size(width = 140.dp, height = 48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF2D55))) { Text("ОЧИСТИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White) } }
-        }
     }
 }
 
@@ -613,12 +528,15 @@ class MainActivity : ComponentActivity() {
                 override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = SpeedTestViewModel(context) as T
             })
             val state by viewModel.state.collectAsState()
-            val navController = rememberNavController()
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF007AFF), background = Color(0xFF0A0A0F), surface = Color(0xFF1C1C1E), onBackground = Color.White, onSurface = Color.White)) {
-                NavHost(navController, startDestination = "home") {
-                    composable("home") { HomeScreen(state = state, onStartClick = viewModel::startTest, onAnalyticsClick = { navController.navigate("analytics") }, onCheckUpdateClick = { viewModel.checkForUpdates() }, onInstallUpdate = viewModel::installUpdate, onDismissUpdate = viewModel::dismissUpdate, onDismissNoUpdate = viewModel::dismissNoUpdate) }
-                    composable("analytics") { AnalyticsScreen(state.history, { navController.popBackStack() }, viewModel::clearHistory) }
-                }
+                HomeScreen(
+                    state = state,
+                    onStartClick = viewModel::startTest,
+                    onCheckUpdateClick = { viewModel.checkForUpdates() },
+                    onInstallUpdate = viewModel::installUpdate,
+                    onDismissUpdate = viewModel::dismissUpdate,
+                    onDismissNoUpdate = viewModel::dismissNoUpdate
+                )
             }
         }
     }
