@@ -13,8 +13,8 @@ android {
         applicationId = "com.speedtest.tv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 32
-        versionName = "0.3.2"
+        versionCode = 33
+        versionName = "0.3.3"
     }
 
     signingConfigs {
@@ -66,9 +66,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.tv:tv-material:1.0.0")
     implementation("androidx.navigation:navigation-compose:2.8.1")
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
