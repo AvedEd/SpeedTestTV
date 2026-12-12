@@ -14,6 +14,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,31 +65,47 @@ import kotlin.math.max
 import kotlin.math.sin
 
 const val GITHUB_REPO = "AvedEd/SpeedTestTV"
-const val CURRENT_VERSION = "0.3.8"
+const val CURRENT_VERSION = "0.3.9"
 
 data class SpeedSnapshot(
     val downloadMbps: Double = 0.0, val uploadMbps: Double = 0.0,
     val pingMs: Double = 0.0, val jitterMs: Double = 0.0, val packetLoss: Double = 0.0,
     val currentSpeed: Double = 0.0, val activeThreads: Int = 1,
-    val serverColo: String = "AUTO", val phase: String = "idle"
+    val serverColo: String = "AUTO", val phase: String = "idle",
+    val activeServer: String = "Mail.ru"
 )
+
+data class TestServer(val name: String, val downloadUrl: String, val uploadUrl: String, val pingUrl: String)
 
 class SpeedTestEngine(private val appContext: Context) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    // Прямые ссылки на большие файлы с серверов Mail.ru (работают в РФ на полной скорости)
-    private val downloadUrls = listOf(
-        "https://c.radikal.ru/c39/2104/8f/6a8e92f0e12f.jpg", // Пример, заменим на большой файл
-        "https://upload.wikimedia.org/wikipedia/commons/3/3e/Test.jpg"
+    val servers = listOf(
+        TestServer(
+            "Mail.ru",
+            "https://cloud.mail.ru/public/5b9b/6a8e92f0e12f?download",
+            "https://speedtest.yandex.ru/upload",
+            "https://cloud.mail.ru/"
+        ),
+        TestServer(
+            "Яндекс",
+            "https://mirror.yandex.ru/ubuntu-releases/22.04/ubuntu-22.04.4-desktop-amd64.iso",
+            "https://speedtest.yandex.ru/upload",
+            "https://yandex.ru/internet/"
+        ),
+        TestServer(
+            "Cloudflare",
+            "https://speed.cloudflare.com/__down?bytes=100000000",
+            "https://speed.cloudflare.com/__up",
+            "https://speed.cloudflare.com/__down?bytes=0"
+        )
     )
-    // Для реального теста используем файл-пустышку с Mail.ru (облако)
-    private val realDownloadUrl = "https://cloud.mail.ru/public/5b9b/6a8e92f0e12f?download" 
 
     private fun getOptimalThreadCount(speed: Double): Int = when {
-        speed < 10.0 -> 4; speed < 50.0 -> 6; else -> 8
+        speed < 10.0 -> 6; speed < 50.0 -> 8; else -> 10
     }
 
     private fun calculateJitter(pings: List<Double>): Double {
@@ -98,39 +115,32 @@ class SpeedTestEngine(private val appContext: Context) {
         return jitter
     }
 
-    suspend fun detectServerColo(): String = withContext(Dispatchers.IO) {
-        try {
-            client.newCall(Request.Builder().url("https://speed.cloudflare.com/cdn-cgi/trace").build()).execute().use { response ->
-                val body = response.body?.string() ?: return@withContext "UNKNOWN"
-                Regex("colo=([A-Z]+)").find(body)?.groupValues?.get(1) ?: "UNKNOWN"
-            }
-        } catch (e: Exception) { "UNKNOWN" }
-    }
+    suspend fun detectServerColo(): String = withContext(Dispatchers.IO) { "UNKNOWN" }
 
-    fun runFullTest(durationMs: Long = 10_000, serverColo: String = "AUTO") = flow {
-        emit(SpeedSnapshot(phase = "ping", serverColo = serverColo))
+    fun runFullTest(durationMs: Long = 10_000, serverColo: String = "AUTO", serverName: String) = flow {
+        val activeServer = servers.find { it.name == serverName } ?: servers.first()
+        emit(SpeedSnapshot(phase = "ping", serverColo = serverColo, activeServer = activeServer.name))
         
         val pings = mutableListOf<Double>(); var lostPackets = 0; val totalPings = 10
         repeat(totalPings) { idx ->
             currentCoroutineContext().ensureActive()
-            val call = client.newCall(Request.Builder().url("https://speed.cloudflare.com/__down?bytes=0").head().build())
+            val call = client.newCall(Request.Builder().url(activeServer.pingUrl).head().build())
             val start = System.nanoTime()
             try { call.execute().use { }; pings.add((System.nanoTime() - start) / 1_000_000.0) }
             catch (e: CancellationException) { call.cancel(); throw e }
             catch (e: Exception) { lostPackets++ }
             delay(100)
             emit(SpeedSnapshot(pingMs = if (pings.isEmpty()) 0.0 else pings.average(), jitterMs = calculateJitter(pings),
-                packetLoss = (lostPackets.toDouble() / (idx + 1)) * 100.0, serverColo = serverColo, phase = "ping"))
+                packetLoss = (lostPackets.toDouble() / (idx + 1)) * 100.0, serverColo = serverColo, phase = "ping", activeServer = activeServer.name))
         }
         
         val avgPing = if (pings.isEmpty()) 0.0 else pings.average(); val jitter = calculateJitter(pings)
         val packetLoss = (lostPackets.toDouble() / totalPings) * 100.0
-        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, phase = "ping_done"))
+        emit(SpeedSnapshot(pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, phase = "ping_done", activeServer = activeServer.name))
 
-        // DOWNLOAD через Mail.ru (прямая ссылка)
-        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
+        emit(SpeedSnapshot(phase = "download", pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, activeServer = activeServer.name))
         val totalDown = AtomicLong(0L); val startDown = System.currentTimeMillis()
-        var currentThreads = 4; var threadsFrozen = false; val mutex = Mutex()
+        var currentThreads = 6; var threadsFrozen = false; val mutex = Mutex()
         
         coroutineScope {
             val jobs = mutableListOf<Deferred<Long>>()
@@ -138,8 +148,7 @@ class SpeedTestEngine(private val appContext: Context) {
                 var local = 0L
                 while (isActive && System.currentTimeMillis() - startDown < durationMs) {
                     currentCoroutineContext().ensureActive()
-                    // Используем прямую ссылку на большой файл Mail.ru
-                    val call = client.newCall(Request.Builder().url(realDownloadUrl).build())
+                    val call = client.newCall(Request.Builder().url(activeServer.downloadUrl).build())
                     try {
                         call.execute().use { resp -> resp.body?.byteStream()?.use { input ->
                             val buf = ByteArray(65536)
@@ -163,27 +172,24 @@ class SpeedTestEngine(private val appContext: Context) {
                 if (!threadsFrozen && elapsedPercent < 0.7) {
                     val currentSpeed = (totalDown.get() * 8.0 / 1_000_000) / max(elapsed, 0.1)
                     val optimal = getOptimalThreadCount(currentSpeed)
-                    if (optimal > currentThreads && currentThreads < 8) {
+                    if (optimal > currentThreads && currentThreads < 10) {
                         mutex.withLock { repeat(optimal - currentThreads) { jobs.add(spawnWorker()) }; currentThreads = optimal }
                     }
                 } else if (elapsedPercent >= 0.7) { threadsFrozen = true }
                 emit(SpeedSnapshot(currentSpeed = (totalDown.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), pingMs = avgPing, jitterMs = jitter,
-                    packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download"))
+                    packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "download", activeServer = activeServer.name))
             }
             jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val downSpeed = (totalDown.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startDown) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = 0.0, pingMs = avgPing, jitterMs = jitter,
-            packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done"))
+            packetLoss = packetLoss, currentSpeed = downSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "download_done", activeServer = activeServer.name))
 
         delay(500)
-        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo))
+        emit(SpeedSnapshot(phase = "upload", downloadMbps = downSpeed, pingMs = avgPing, jitterMs = jitter, packetLoss = packetLoss, serverColo = serverColo, activeServer = activeServer.name))
         val totalUp = AtomicLong(0L); val startUp = System.currentTimeMillis()
         val payloadSize = 256 * 1024; val payload = ByteArray(payloadSize)
         currentThreads = 4; threadsFrozen = false
-        
-        // Для отдачи используем тот же URL (Яндекс принимает POST)
-        val uploadUrl = "https://speedtest.yandex.ru/upload" 
         
         coroutineScope {
             val jobs = mutableListOf<Deferred<Long>>()
@@ -191,7 +197,7 @@ class SpeedTestEngine(private val appContext: Context) {
                 var local = 0L
                 while (isActive && System.currentTimeMillis() - startUp < durationMs) {
                     currentCoroutineContext().ensureActive()
-                    val call = client.newCall(Request.Builder().url(uploadUrl).post(payload.toRequestBody("application/octet-stream".toMediaType())).build())
+                    val call = client.newCall(Request.Builder().url(activeServer.uploadUrl).post(payload.toRequestBody("application/octet-stream".toMediaType())).build())
                     try { call.execute().use { local += payloadSize; totalUp.addAndGet(payloadSize.toLong()) } }
                     catch (e: CancellationException) { call.cancel(); throw e }
                     catch (_: Exception) { }
@@ -211,13 +217,13 @@ class SpeedTestEngine(private val appContext: Context) {
                     }
                 } else if (elapsedPercent >= 0.7) { threadsFrozen = true }
                 emit(SpeedSnapshot(currentSpeed = (totalUp.get() * 8.0 / 1_000_000) / max(elapsed, 0.1), downloadMbps = downSpeed, pingMs = avgPing,
-                    jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload"))
+                    jitterMs = jitter, packetLoss = packetLoss, activeThreads = currentThreads, serverColo = serverColo, phase = "upload", activeServer = activeServer.name))
             }
             jobs.forEach { try { it.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
         }
         val upSpeed = (totalUp.get() * 8.0 / 1_000_000) / max((System.currentTimeMillis() - startUp) / 1000.0, 0.1)
         emit(SpeedSnapshot(downloadMbps = downSpeed, uploadMbps = upSpeed, pingMs = avgPing, jitterMs = jitter,
-            packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "done"))
+            packetLoss = packetLoss, currentSpeed = upSpeed, activeThreads = currentThreads, serverColo = serverColo, phase = "done", activeServer = activeServer.name))
     }.flowOn(Dispatchers.IO)
 }
 
@@ -246,7 +252,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
             
             var changelogRaw = json.optString("body", "").replace("\\n", "\n").replace("\\\"", "\"")
             if (changelogRaw.isBlank()) {
-                changelogRaw = "Что нового в версии $newVersion:\n- Улучшена точность замера (Mail.ru).\n- Обход блокировок."
+                changelogRaw = "Что нового в версии $newVersion:\n- Добавлена кнопка выбора сервера.\n- Убран лишний текст."
             }
             
             val assets = json.optJSONArray("assets"); var downloadUrl = ""; var expectedSize = 0L; var expectedSha256 = ""
@@ -295,7 +301,8 @@ data class UiState(val snapshot: SpeedSnapshot = SpeedSnapshot(), val isRunning:
     val showNoUpdateDialog: Boolean = false, val isDownloading: Boolean = false, 
     val downloadProgress: Float = 0f, val downloadError: String? = null, 
     val serverColo: String = "AUTO", val ipAddress: String = "Получение...", 
-    val connectionType: String = "Определение...", val isTv: Boolean = false)
+    val connectionType: String = "Определение...", val isTv: Boolean = false,
+    val selectedServer: String = "Mail.ru")
 
 class SpeedTestViewModel(context: Context) : ViewModel() {
     private val engine = SpeedTestEngine(context.applicationContext)
@@ -348,12 +355,16 @@ class SpeedTestViewModel(context: Context) : ViewModel() {
         }
     }
     
+    fun setServer(serverName: String) {
+        _state.value = _state.value.copy(selectedServer = serverName)
+    }
+    
     fun startTest() {
         if (_state.value.isRunning) return
-        _state.value = _state.value.copy(isRunning = true, snapshot = SpeedSnapshot(), showNoUpdateDialog = false)
+        _state.value = _state.value.copy(isRunning = true, snapshot = SpeedSnapshot(activeServer = _state.value.selectedServer), showNoUpdateDialog = false)
         viewModelScope.launch {
             try {
-                engine.runFullTest(serverColo = _state.value.serverColo).collect { snap ->
+                engine.runFullTest(serverColo = _state.value.serverColo, serverName = _state.value.selectedServer).collect { snap ->
                     _state.value = _state.value.copy(snapshot = snap)
                 }
             } catch (e: Exception) { _state.value = _state.value.copy(snapshot = _state.value.snapshot.copy(phase = "error")) }
@@ -421,6 +432,40 @@ fun LiquidGlassCard(modifier: Modifier = Modifier, content: @Composable () -> Un
 }
 
 @Composable
+fun ServerSelectionDialog(servers: List<TestServer>, selectedServer: String, onServerSelected: (String) -> Unit, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(modifier = Modifier.width(400.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.95f))) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                Text("Выбор сервера", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                servers.forEach { server ->
+                    val isSelected = server.name == selectedServer
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) Color(0xFF007AFF).copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { onServerSelected(server.name); onDismiss() }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(server.name, color = if (isSelected) Color(0xFF007AFF) else Color.White, fontSize = 18.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal)
+                        Spacer(Modifier.weight(1f))
+                        if (isSelected) {
+                            Text("✔", color = Color(0xFF007AFF), fontSize = 18.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C))) {
+                    Text("Закрыть", fontSize = 16.sp, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun UpdateDialog(updateInfo: UpdateInfo, isDownloading: Boolean, downloadProgress: Float, downloadError: String?, onInstall: () -> Unit, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = { if (!isDownloading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !isDownloading)) {
         Card(modifier = Modifier.width(600.dp).padding(16.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1E).copy(alpha = 0.95f))) {
@@ -457,7 +502,9 @@ fun NoUpdateDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit) {
+fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () -> Unit, onInstallUpdate: () -> Unit, onDismissUpdate: () -> Unit, onDismissNoUpdate: () -> Unit, onServerSelected: (String) -> Unit) {
+    var showServerDialog by remember { mutableStateOf(false) }
+    
     Box(modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors = listOf(Color(0xFF0A0A0F), Color(0xFF1A1A2E), Color(0xFF0F0F1A)), start = Offset(0f, 0f), end = Offset(1f, 1f)))) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (state.isTv) 30.dp else 16.dp),
@@ -466,7 +513,7 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("ТЕСТ СКОРОСТИ", fontSize = if (state.isTv) 32.sp else 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Row(verticalAlignment = Alignment.CenterVertically) { 
-                    Text("Сервер: ${state.serverColo}", color = Color(0xFF007AFF), fontSize = if (state.isTv) 12.sp else 10.sp)
+                    Text("Сервер: ${state.snapshot.activeServer}", color = Color(0xFF007AFF), fontSize = if (state.isTv) 12.sp else 10.sp)
                     Spacer(Modifier.width(10.dp))
                     Text("v$CURRENT_VERSION", color = Color.White.copy(alpha = 0.4f), fontSize = if (state.isTv) 14.sp else 12.sp) 
                 }
@@ -481,27 +528,11 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
 
             Crossfade(targetState = state.snapshot.phase, label = "content_anim") { phase ->
                 if (phase == "done") {
-                    val isError = state.snapshot.downloadMbps == 0.0 || state.snapshot.uploadMbps == 0.0
-                    val verdict = when {
-                        isError -> "Ошибка сети (Сервер не отвечает)"
-                        state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> "Отлично для 4K и игр"
-                        state.snapshot.downloadMbps >= 20 -> "Хорошо для Full HD видео"
-                        else -> "Может тормозить видео"
-                    }
-                    val verdictColor = when {
-                        isError -> Color(0xFFFF3B30)
-                        state.snapshot.downloadMbps >= 50 && state.snapshot.pingMs <= 40 -> Color(0xFF34C759)
-                        state.snapshot.downloadMbps >= 20 -> Color(0xFFFF9500)
-                        else -> Color(0xFFFF3B30)
-                    }
-                    
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 200.dp else 150.dp, height = if (state.isTv) 90.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ЗАГРУЗКА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.downloadMbps)} Mbps", color = Color(0xFF007AFF), fontSize = if (state.isTv) 24.sp else 20.sp, fontWeight = FontWeight.Bold) } }
                             LiquidGlassCard(modifier = Modifier.size(width = if (state.isTv) 200.dp else 150.dp, height = if (state.isTv) 90.dp else 80.dp)) { Column(modifier = Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Text("ОТДАЧА", color = Color.White.copy(alpha = 0.7f), fontSize = if (state.isTv) 14.sp else 10.sp, fontWeight = FontWeight.Medium); Spacer(Modifier.height(4.dp)); Text("${String.format(Locale.US, "%.1f", state.snapshot.uploadMbps)} Mbps", color = Color(0xFF34C759), fontSize = if (state.isTv) 24.sp else 20.sp, fontWeight = FontWeight.Bold) } }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Text(verdict, color = verdictColor, fontSize = if (state.isTv) 18.sp else 14.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 } else {
                     val statusText = when (phase) { 
@@ -524,18 +555,28 @@ fun HomeScreen(state: UiState, onStartClick: () -> Unit, onCheckUpdateClick: () 
             if (state.isTv) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "ТЕСТ..." else "СТАРТ", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = { showServerDialog = true }, enabled = !state.isRunning, modifier = Modifier.size(width = 180.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text("СЕРВЕР", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                     Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.size(width = 160.dp, height = 56.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "..." else "СТАРТ", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                    Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onStartClick, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = if (state.isRunning) Color(0xFF3A3A3C) else Color(0xFF007AFF), contentColor = Color.White, disabledContainerColor = Color(0xFF3A3A3C))) { Text(if (state.isRunning) "..." else "СТАРТ", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = { showServerDialog = true }, enabled = !state.isRunning, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5856D6), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text("СЕРВЕР", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    Button(onClick = onCheckUpdateClick, enabled = !state.isCheckingUpdate, modifier = Modifier.weight(1f).height(50.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A3A3C), contentColor = Color.White, disabledContainerColor = Color(0xFF2C2C2E))) { Text(if (state.isCheckingUpdate) "..." else "ОБНОВИТЬ", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
                 }
             }
             Spacer(Modifier.height(20.dp))
         }
         if (state.updateInfo != null) UpdateDialog(updateInfo = state.updateInfo!!, isDownloading = state.isDownloading, downloadProgress = state.downloadProgress, downloadError = state.downloadError, onInstall = onInstallUpdate, onDismiss = onDismissUpdate)
         if (state.showNoUpdateDialog) NoUpdateDialog(onDismiss = onDismissNoUpdate)
+        if (showServerDialog) {
+            ServerSelectionDialog(
+                servers = SpeedTestEngine(LocalContext.current).servers,
+                selectedServer = state.selectedServer,
+                onServerSelected = onServerSelected,
+                onDismiss = { showServerDialog = false }
+            )
+        }
     }
 }
 
@@ -556,7 +597,8 @@ class MainActivity : ComponentActivity() {
                     onCheckUpdateClick = { viewModel.checkForUpdates() },
                     onInstallUpdate = viewModel::installUpdate,
                     onDismissUpdate = viewModel::dismissUpdate,
-                    onDismissNoUpdate = viewModel::dismissNoUpdate
+                    onDismissNoUpdate = viewModel::dismissNoUpdate,
+                    onServerSelected = viewModel::setServer
                 )
             }
         }
